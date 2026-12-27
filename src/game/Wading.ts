@@ -2,16 +2,23 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three/webgpu';
 import { WaterAudio } from '../audio/WaterAudio';
 import { carById, type CarDef } from '../cars/catalog';
-import { Shore, applyWaterNodes } from '../env/Water';
-import { WaterMap } from '../env/WaterMap';
+import { Flotsam } from '../env/Flotsam';
+import { Shore, applyWaterNodes, waterU } from '../env/Water';
+import { Kind, WaterMap } from '../env/WaterMap';
 import { WaterSim, type Hull } from '../env/WaterSim';
 import { Splash, Spray } from '../render/Splash';
 import { S } from '../sim/SimBridge';
 import type { Game } from './Game';
 import { SIM_HZ } from './Game';
-import { wade, waterForce } from './wade';
+import { Afloat, wade } from './wade';
 
 const STEP = 1 / SIM_HZ;
+/** From the driver's seat the car goes down only this far (m), so that the floor stays dry; the water round it comes up the rest of the way. */
+const DRY = 0.13;
+/** How far the eye stays above the water (m). */
+const EYE = 0.28;
+/** A breath of wind on still water (m/s). */
+const BREEZE = { x: 0.05, z: 0.03 };
 /** Rings waiting for a drop to land. */
 const RINGS = 40;
 
@@ -19,16 +26,21 @@ const RINGS = 40;
  * The player's car (and whatever else gets wet) in the lakes, the river and the pools: how deep it stands, the
  * drag, lift and lost grip that come with it, the ripples and spray it makes, and the sound.
  *
- * The ground is flat everywhere, water included. A car in water is therefore drawn lower than the physics have
- * it, by the depth of the bed under it: the flat sheet hides what is under water, and nothing of the map
- * has to move.
+ * The ground is flat everywhere, water included. How the car lies in the water is therefore worked out beside the
+ * physics (Afloat in wade.ts) and it is drawn that much lower: the flat sheet hides what is under water, and
+ * nothing of the map has to move. Drag, current, lost weight and paddling go back into the physics as pushes.
  */
 export class Wading {
   map: WaterMap | null = null;
   readonly splash = new Splash();
   readonly sim: WaterSim;
   readonly audio: WaterAudio;
-  /** Water under the front and rear axles (m), and the average as a share of a deep ford (0..1). */
+  readonly float = new Afloat();
+  /** Marigolds, leaves and foam on the water round the car. */
+  readonly bits: Flotsam;
+  /** The current where the car is (m/s). */
+  readonly stream = { x: 0, z: 0 };
+  /** Water at the front and rear axles (m), and the average as a share of a deep ford (0..1). */
   front = 0;
   rear = 0;
   deep = 0;
@@ -37,8 +49,13 @@ export class Wading {
   private def!: CarDef;
   private w = { sd: 0, kind: 0 };
   private vel = { x: 0, y: 0, z: 0 };
-  private force = { x: 0, z: 0, front: 0, rear: 0 };
-  private bob = 0;
+  private beds = new Float32Array(4);
+  private motion = { vx: 0, vz: 0, sy: 0, cy: 1, yaw: 0, steer: 0, drive: 0, ux: 0, uz: 0 };
+  private fitted = '';
+  private wasOver = 1;
+  private lastX = 0;
+  private lastZ = 0;
+  private fine = 2;
   private owed = 0;
   private wheelT = 0;
   private idleT = 0;
@@ -61,7 +78,8 @@ export class Wading {
   constructor(private g: Game) {
     this.sim = new WaterSim(g.r.renderer);
     this.audio = new WaterAudio(g.audio);
-    g.scene.add(this.sim.sheet, this.splash.mesh);
+    this.bits = new Flotsam();
+    g.scene.add(this.sim.sheet, this.splash.mesh, this.bits.mesh);
     g.skid.water = (x, z) => (this.deep > 0 ? this.map!.depth(x, z) : 0);
     g.hooks.frame.push((dt) => this.update(g.frozen ? 0 : dt));
     g.hooks.step.push(() => this.step());
@@ -99,50 +117,110 @@ export class Wading {
     this.g.scene.add(mesh);
   }
 
-  /** How far a car at (x, z) stands below the flat ground the game has it on. */
-  sink(x: number, z: number) {
-    return this.map?.wide(x, z) ? this.map.depth(x, z) : 0;
+  /** How far a car (of the catalogue) at (x, z) is drawn below the flat ground the game has it on. */
+  sink(x: number, z: number, id: string) {
+    if (!this.map?.wide(x, z)) return 0;
+    const d = this.map.depth(x, z);
+    return d <= 0 ? 0 : Math.min(d, wade(carById(id)).limit - 0.06 + Math.sin(performance.now() * 0.0031 + x) * 0.02);
   }
 
   /** Before each step of the physics. */
   private step() {
-    if (this.deep <= 0 || this.g.paused) return;
-    const sim = this.g.sim, s = sim.curr, v = sim.carVelocity(this.vel), f = this.force;
-    this.bob += STEP;
-    const mass = sim.getParam(this.massAt()) || 1100;
-    waterForce(wade(this.def), this.front, this.rear, v.x, v.z, this.bob, f);
-    const x = s[S.pos], y = s[S.pos + 1], z = s[S.pos + 2], sy = Math.sin(this.g.carYaw), cy = Math.cos(this.g.carYaw);
-    const arm = this.def.wheelbase * 0.5, k = mass * STEP;
-    sim.applyCarImpulse(f.x * k * 0.5, f.front * k, f.z * k * 0.5, x + sy * arm, y, z + cy * arm);
-    sim.applyCarImpulse(f.x * k * 0.5, f.rear * k, f.z * k * 0.5, x - sy * arm, y, z - cy * arm);
+    const g = this.g, b = this.beds, car = this.float;
+    if (!this.map || g.paused || (!car.wet && b[0] + b[1] + b[2] + b[3] <= 0)) return;
+    const sim = g.sim, s = sim.curr, v = sim.carVelocity(this.vel), m = this.motion, t = s[S.throttle] - s[S.brake];
+    m.sy = Math.sin(g.carYaw);
+    m.cy = Math.cos(g.carYaw);
+    m.vx = v.x;
+    m.vz = v.z;
+    m.yaw = s[S.yawRate];
+    m.steer = s[S.steer];
+    // (Afloat the brake paddles backwards: carried along, it never stands still enough for reverse gear.)
+    m.drive = s[S.gear] < 0 ? -t : t;
+    m.ux = this.stream.x;
+    m.uz = this.stream.z;
+    car.step(STEP, b, m);
+    // How far its left side and its nose are up in the physics.
+    const q = S.quat, lean = 2 * (s[q] * s[q + 1] + s[q + 3] * s[q + 2]), rear = 2 * (s[q + 1] * s[q + 2] - s[q + 3] * s[q]);
+    car.push(this.give, STEP, sim.getParam(this.massAt()) || 1100, s[S.pos], s[S.pos + 1], s[S.pos + 2], lean, rear, m);
+    this.pose();
   }
+  private give = (ix: number, iy: number, iz: number, px: number, py: number, pz: number) => this.g.sim.applyCarImpulse(ix, iy, iz, px, py, pz);
   private massIx = -1;
   private massAt() {
     return this.massIx < 0 ? (this.massIx = this.g.sim.paramIndex('mass')) : this.massIx;
   }
 
+  /** Draws the car as it lies in the water. */
+  private pose() {
+    const g = this.g, car = g.car, f = this.float, ground = car.car?.groundY ?? -0.45;
+    // (With the water carrying it the springs push the body up: that belongs under water too.)
+    const deep = f.y + THREE.MathUtils.clamp(g.sim.curr[S.pos + 1] + ground, 0, 0.3) * Math.min(1, f.y * 6);
+    let up = 0;
+    if (g.rig.inside && this.def.style !== 'bike') {
+      const seat = car.seat, eye = seat ? seat.eye.y + (seat.mount?.position.y ?? 0) - ground : 1.1;
+      up = Math.max(0, Math.min(deep, eye - EYE) - DRY);
+      car.sink = Math.min(DRY, deep);
+    } else car.sink = deep;
+    waterU.rise.value = up;
+    car.dip = f.pitch;
+    car.list = f.roll;
+    g.rig.floor = f.y > 0.05 ? 0.02 + up + EYE : -99;
+  }
+
   private update(dt: number) {
     const g = this.g, map = this.map;
     if (!map || dt <= 0) return;
-    const s = g.sim.curr, x = s[S.pos], z = s[S.pos + 2], home = !g.indoors && map.wide(x, z);
+    const s = g.sim.curr, x = s[S.pos], z = s[S.pos + 2], home = !g.indoors && map.wide(x, z), car = this.float;
     if (home) this.shore!.update(x, z);
-    this.def = carById(g.save.data.current);
-    const def = this.def, sy = Math.sin(g.carYaw), cy = Math.cos(g.carYaw), arm = def.wheelbase * 0.5;
+    const id = g.save.data.current, def = (this.def = carById(id));
+    if (this.fitted !== id) {
+      this.fitted = id;
+      car.fit(def);
+      const sh = def.shape, half = def.length / 2, open = def.style === 'auto' || !!def.model;
+      // (Windscreen to rear window; the van's nose is its windscreen, the racer's cockpit a tub.)
+      if (def.model === 'f1') (waterU.cabin.value as THREE.Vector4).set(-0.9, 1, 0.36, 0);
+      else (waterU.cabin.value as THREE.Vector4).set(-half + Math.max(0.2, sh?.rwRear ?? 0), half - (sh ? sh.wsFront - 0.1 : 0.35), def.width / 2 - 0.1, open ? 0 : 1);
+      car.clear();
+    }
+    const quality = g.settings.quality;
+    waterU.fine.value = this.fine = quality === 'low' ? 0 : quality === 'medium' ? 1 : 2;
+    const sy = Math.sin(g.carYaw), cy = Math.cos(g.carYaw), arm = def.wheelbase * 0.5, hw = def.width * 0.45;
     // On a bridge, a ramp or in the air the water is somewhere below.
-    const under = s[S.pos + 1] + (g.car.car?.groundY ?? -0.45), over = 1 - THREE.MathUtils.smoothstep(under, 0.12, 0.5);
-    const f0 = this.front, r0 = this.rear;
-    this.front = home && over > 0 ? map.depth(x + sy * arm, z + cy * arm) * over : 0;
-    this.rear = home && over > 0 ? map.depth(x - sy * arm, z - cy * arm) * over : 0;
-    const depth = (this.front + this.rear) / 2;
+    const under = s[S.pos + 1] + (g.car.car?.groundY ?? -0.45), over = 1 - THREE.MathUtils.smoothstep(under, 0.3, 0.65);
+    const jumped = Math.abs(x - this.lastX) + Math.abs(z - this.lastZ) > 12;
+    this.lastX = x;
+    this.lastZ = z;
+    const b = this.beds, f0 = this.front, r0 = this.rear;
+    for (let i = 0; i < 4; i++) {
+      const e = i < 2 ? arm : -arm, l = i & 1 ? -hw : hw;
+      b[i] = home && over > 0 ? map.depth(x + sy * e + cy * l, z + cy * e - sy * l) * over : 0;
+    }
+    if (jumped) {
+      // Set down somewhere else: at rest there.
+      car.clear();
+      car.y = Math.min(car.rest, (b[0] + b[1] + b[2] + b[3]) / 4);
+    } else if (this.wasOver <= 0 && over > 0) car.plunge(-this.fell);
+    this.wasOver = over;
+    if (!car.wet && b[0] + b[1] + b[2] + b[3] <= 0) {
+      if (g.car.sink || waterU.rise.value) {
+        car.clear();
+        this.pose();
+      }
+      car.soaked = Math.max(0, car.soaked - dt * 0.25);
+    }
+    this.front = car.at(1);
+    this.rear = car.at(-1);
+    if (home) {
+      map.at(x, z, this.w);
+      map.flow(x, z, this.w.sd, this.w.kind, this.stream);
+      if (this.w.kind !== Kind.River && this.w.sd > 0) Object.assign(this.stream, BREEZE);
+    } else this.stream.x = this.stream.z = 0;
+    const depth = car.y;
     this.deep = Math.min(1, depth / 0.55);
     g.soak = Math.min(1, depth * 2.2);
-    // Lower on screen, nose down on the way in; from the driver's seat only so far that the floor stays dry.
-    const car = g.car, most = g.rig.inside ? 0.13 : 9, ease = 1 - Math.exp(-dt * 10), a = Math.min(most, this.front), b = Math.min(most, this.rear);
-    const float = def.style === 'bike' || def.armour ? 0 : 0.05 * this.deep;
-    car.sink += ((a + b) / 2 - float - car.sink) * ease;
-    if (Math.abs(car.sink) < 1e-4) car.sink = 0;
-    car.dip += ((a - b) / def.wheelbase + Math.sin(this.bob * 2.3) * 0.006 * this.deep - car.dip) * ease;
-    if (!car.sink) car.dip = 0;
+    // Wet brakes bite late.
+    g.bite = 1 - 0.45 * car.soaked * THREE.MathUtils.smoothstep(s[S.speed], 1, 3);
 
     const v = g.sim.carVelocity(this.vel), sp = Math.hypot(v.x, v.z);
     this.audio.update(this.deep, sp, s[S.rpm] / (def.params.redline ?? 7000));
@@ -159,10 +237,14 @@ export class Wading {
       this.drive(dt, x, z, sp, v, Math.max(0, this.front - f0), Math.max(0, this.rear - r0));
     } else if (this.wetFor > 0) this.drip(dt, x, z);
     if (over <= 0) this.fell = Math.min(0, v.y);
+    this.bits.update(dt, x, z, home, map, hull, sp, this.fine);
     if (home) this.others(dt, x, z);
     this.land(dt);
     const churn = this.deep * THREE.MathUtils.smoothstep(sp, 1.5, 8) * 0.06;
-    this.sim.update(dt, hull, churn);
+    this.sim.update(dt, hull, churn, this.stream, this.fine);
+    const p = g.car.position;
+    (waterU.hull.value as THREE.Vector4).set(p.x, p.z, sy, cy);
+    (waterU.half.value as THREE.Vector4).set(hull.hw, hull.hl, def.style === 'bike' ? 0 : Math.min(1, depth * 4), g.rig.inside ? 1 : 0);
 
     // The light on the spray.
     const e = g.env, day = 1 - e.night;
@@ -270,12 +352,14 @@ export class Wading {
   /** Out of the water again: it runs off the sills for a few seconds. */
   private drip(dt: number, x: number, z: number) {
     this.wetFor -= dt;
-    this.owed = Math.min(3, this.owed + dt * 26 * (this.wetFor / 5));
+    // In streams at first, then drop by drop.
+    const k = this.wetFor / 5;
+    this.owed = Math.min(6, this.owed + dt * (20 + 130 * k * k * k) * k);
     const sy = Math.sin(this.g.carYaw), cy = Math.cos(this.g.carYaw), hw = this.def.width / 2;
     while (this.owed >= 1) {
       this.owed--;
       const l = (Math.random() < 0.5 ? -1 : 1) * hw * 0.95, o = (Math.random() - 0.5) * this.def.length * 0.85;
-      this.splash.add(Spray.Drops, x + sy * o + cy * l, 0.32, z + cy * o - sy * l, this.vel.x * 0.8, -0.2, this.vel.z * 0.8, 0.24, 0.16, 0.4);
+      this.splash.add(k > 0.7 && Math.random() < 0.4 ? Spray.Sheet : Spray.Drops, x + sy * o + cy * l, 0.2 + this.float.rest * 0.4 * Math.random(), z + cy * o - sy * l, this.vel.x * 0.85, -0.2, this.vel.z * 0.85, 0.24, 0.12 + 0.12 * k, 0.4);
     }
   }
 

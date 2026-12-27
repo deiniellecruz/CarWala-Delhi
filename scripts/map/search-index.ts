@@ -58,6 +58,8 @@ for (const [name, lat, lon] of KNOWN) {
   if (!rects.some((r) => p.x > r[0] && p.x < r[2] && p.z > r[1] && p.z < r[3])) console.log(`  ${name} is outside the built city`);
   else if (!out.has(name.toLowerCase())) out.set(name.toLowerCase(), [name, 'Neighbourhood', Math.round(p.x), Math.round(p.z)]);
 }
+// The river: in midstream, abreast of Raj Ghat.
+if (rects.some((r) => -8130 > r[0] && -8130 < r[2] && 5560 > r[1] && 5560 < r[3])) out.set('yamuna', ['Yamuna', 'River', -8130, 5560]);
 const list = [...out.values()].sort((a, b) => a[0].localeCompare(b[0]));
 writeFileSync('public/maps/delhi/places.json', JSON.stringify(list));
 const count: Record<string, number> = {};

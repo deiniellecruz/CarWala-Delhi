@@ -78,6 +78,15 @@ export const ZONES: Record<string, ZoneDef> = {
     origin: [(28.54 + 28.566) / 2, (77.188 + 77.218) / 2],
     scaleLat: JOINED_SCALE,
   },
+  yamuna: {
+    id: 'yamuna',
+    name: 'Yamuna: the river, its ghats and fields, the Ring Road and Loha Pul',
+    bbox: [28.6383, 77.2495, 28.6625, 77.2675],
+    origin: [28.6504, 77.2585],
+    scaleLat: JOINED_SCALE,
+    // (Open ground: what is mapped, and nothing made up along the roads.)
+    corridor: { streets: 5000, infill: 0 },
+  },
 };
 
 /**
@@ -96,6 +105,7 @@ export const SEAMS: Seam[] = [
   { east: 'link', west: 'highway', lon: 77.188 },
   { east: 'south', west: 'highway', lon: 77.188 },
   { east: 'highway', west: 'airport', lon: 77.125 },
+  { east: 'yamuna', west: 'starter', lon: 77.2495 },
 ];
 
 /** A part's seams, from its side: which edge of it, which part is past it, and the line (degrees). */

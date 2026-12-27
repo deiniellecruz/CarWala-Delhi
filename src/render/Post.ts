@@ -90,6 +90,8 @@ export class Post {
     }
   }
 
+  /** Frames left after a change of quality in which everything is prepared afresh. */
+  private fresh = 0;
   /** What the pipeline was last built for. */
   private builtFor = '';
   setQuality(q: Quality, aa: 'sharp' | 'smooth' = 'sharp') {
@@ -112,7 +114,7 @@ export class Post {
     this.sun.shadow.mapSize.set(s, s);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null as never;
-    stillness.epoch++;
+    this.fresh = 120;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = q === 'low' ? THREE.BasicShadowMap : THREE.PCFShadowMap;
     this.build();
@@ -195,7 +197,8 @@ export class Post {
     hdr = this.wetReflections(hdr, sceneTex, depth) as never;
     hdr = this.lensDrops(hdr, sceneTex) as never;
     // Tone map + sRGB, then grade in display space.
-    const out = renderOutput(hdr);
+    // (Water marks itself with an alpha of 0, which bloom covers up; without bloom the lakes would come out black.)
+    const out = renderOutput(p.bloom ? hdr : vec4((hdr as ReturnType<typeof vec4>).rgb, 1));
     const g = this.grade;
     const graded = (() => {
       // AgX is gentle and greyish: an S-curve gives the picture back its depth, with cool shadows and warm lights.
@@ -623,6 +626,12 @@ export class Post {
   }
 
   render() {
+    // (The new shadow picture is only made during the next frames, some of it once shaders are rebuilt: until then
+    // objects that sit still must not go on with the old one, which is gone.)
+    if (this.fresh > 0) {
+      this.fresh--;
+      stillness.epoch++;
+    }
     if (this.pipeline) this.pipeline.render();
     else this.renderer.render(this.scene, this.camera);
   }

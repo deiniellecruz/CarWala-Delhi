@@ -20,8 +20,11 @@ import { emitGate, emitWallPoly, emitWallLine, emitJamaMasjid, emitIndiaGate, em
 import { emitHeritage } from './landmarks-heritage.ts';
 import { markSkyline, setLandmarkRoads } from './landmarks-kit.ts';
 import { ZONES, seamsOf } from './zones.ts';
+import { WORLD } from '../../src/world/zones.ts';
 import { prepareAirport, emitAirport, landside, wellKept } from './airport.ts';
 import { openFronts } from './airport-town.ts';
+import { clearLoha, emitRiver, farTown, ghatSpot, prepareRiver, sandAreas } from './river.ts';
+import { YAMUNA, midstream, outlineOf as riverOutline } from '../../src/world/yamuna.ts';
 
 const zoneId = process.argv[2] ?? 'starter';
 const zone = ZONES[zoneId];
@@ -74,6 +77,13 @@ try {
 } catch { /* optional */ }
 const ring = (w: OsmWay): P[] => w.nodes.map((id) => pos.get(id)).filter((p): p is P => !!p);
 const closed = (w: OsmWay) => w.nodes.length >= 4 && w.nodes[0] === w.nodes[w.nodes.length - 1];
+// Old Delhi and the part east of it share the Yamuna's bank and the iron bridge over it (river.ts).
+const river = zone.id === 'starter' || zone.id === 'yamuna' ? { ways, pos, off: cityOffset() } : null;
+if (river) prepareRiver(ways, pos);
+function cityOffset(): P {
+  const p = new Projection(WORLD.lat0, WORLD.lon0, WORLD.scaleLat).project(zone.origin[0], zone.origin[1]);
+  return [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100];
+}
 /** Distance to the nearest main road, in a corridor part (see ZoneDef.corridor); 0 elsewhere. */
 let mainRoadDist = (_p: P) => 0;
 if (zone.corridor) {
@@ -192,8 +202,15 @@ const edgeAt = (side: 'south' | 'north' | 'east' | 'west', bound: number) => {
 };
 const occ = new Occupancy(edgeAt('east', minX), edgeAt('south', minZ), edgeAt('west', maxX), edgeAt('north', maxZ), 1.5);
 
+// The iron bridge and the bank by it run past the northern edge (6927 m).
+if (river) for (const w of [world, sky]) for (let ix = 0; ix < world.nx; ix++) for (const iz of [world.nz, world.nz + 1]) {
+  const x = minX + ix * TILE + river.off[0];
+  if (x < -6700 && x > -7180) w.extraTiles.add(`${ix}_${iz}`);
+}
+
 // --- Roads -----------------------------------------------------------------
 const net = buildRoadNet(ways, pos);
+if (river) clearLoha(river);
 setLandmarkRoads(net); // monuments keep their colliders off the carriageways
 const fronts = airfield && openFronts(net, airfield.fronts);
 if (fronts) openDeck.at = fronts.open;
@@ -372,6 +389,9 @@ if (humayun) {
 // More monuments rebuilt from their footprints (gurdwaras, Jantar Mantar, the Lodi tombs, Hauz
 // Khas; see landmarks-heritage.ts). Their OSM buildings are not built again as plain blocks.
 const heritage = emitHeritage({ zone: zone.id, world, sky, ways, ring, closed, net, occ, beyondSeam, rels, assemble });
+
+const riverStats = river && emitRiver({ world, sky, ...river, net, occ, own: (p) => !beyondSeam(p) });
+if (riverStats) console.log('  river:', JSON.stringify(riverStats));
 
 const airport = airfield && emitAirport(airfield, { world, sky, net, occ });
 if (airport) console.log('  airport:', JSON.stringify(airport.stats));
@@ -700,6 +720,7 @@ const ZONE_SPAWNS: Record<string, [string, RegExp, number, number, Kind][]> = {
     ['Terminal 1', /Terminal 1/i, 28.56183, 77.12017, 'road'],
     ['Aerocity', /.*/, 28.55135, 77.12060, 'road'],
   ],
+  yamuna: [],
 };
 /**
  * Faces a place with a clear view: from its own roads first, then any road, closer first
@@ -839,6 +860,11 @@ if (airport) {
   const r = airport.data.speedRun, back = 25;
   spawns.push({ name: 'Runway Speed Run', x: +(r.x - Math.sin(r.yaw) * back).toFixed(2), y: 1.23, z: +(r.z - Math.cos(r.yaw) * back).toFixed(2), yaw: r.yaw });
   spotPlaces.push({ name: 'Runway Speed Run', p: [r.x, r.z] });
+}
+if (river) {
+  const s = ghatSpot(zone.id === 'starter' ? 0 : 1, river.off);
+  spawns.push(s);
+  spotPlaces.push({ name: s.name, p: [s.x, s.z] });
 }
 
 
@@ -1005,11 +1031,20 @@ function worldData() {
     const kind = isWater(a.tags) ? 'water' : isGreen(a.tags) || a.tags.historic === 'castle' ? 'green' : null;
     return kind ? a.rings.filter((rg) => !rg.every(beyondSeam)).map((rg) => ({ k: kind as string, pts: rg.flatMap((p) => [Math.round(p[0]), Math.round(p[1])]) })) : [];
   }).concat(airport?.paved ?? []);
+  // (The whole river comes with this one part, to the metre the banks were drawn to.)
+  const local = (p: readonly number[]) => [r1(p[0] - river!.off[0]), r1(p[1] - river!.off[1])];
+  if (zone.id === 'yamuna') areas.push(...sandAreas(river!.off).map((l) => ({ k: 'sand', pts: l.flatMap((p) => [Math.round(p[0]), Math.round(p[1])]) })), { k: 'water', pts: riverOutline().flatMap(local) });
+  const rivers = zone.id === 'yamuna' ? [{ n: YAMUNA.name, w: YAMUNA.width, pts: midstream().flatMap(local) }] : undefined;
   const counts: number[] = [], coords: number[] = [], heights: number[] = [];
   for (const b of defs) {
     if (beyondSeam(centroid(b.poly))) continue;
     counts.push(b.poly.length);
     heights.push(Math.min(255, Math.round(b.height)));
+    for (const p of b.poly) coords.push(Math.round(p[0] * 4), Math.round(p[1] * 4));
+  }
+  if (zone.id === 'yamuna') for (const b of farTown(river!.off, net)) {
+    counts.push(b.poly.length);
+    heights.push(b.height);
     for (const p of b.poly) coords.push(Math.round(p[0] * 4), Math.round(p[1] * 4));
   }
   const b64 = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('base64');
@@ -1020,6 +1055,8 @@ function worldData() {
   if (lahori) addPlace('Lahori Gate', lahoriC, 'landmark');
   if (hasIndiaGate) addPlace('India Gate', igC, 'landmark');
   if (zone.id === 'central') addPlace('Connaught Place', cp, 'landmark');
+  // (In midstream, abreast of Raj Ghat.)
+  if (zone.id === 'yamuna') addPlace(YAMUNA.name, [-8130 - river!.off[0], 5560 - river!.off[1]], 'river');
   for (const w of ways) {
     const n = w.tags['name:en'] ?? w.tags.name;
     if (!n || !/^[\x20-\x7e]+$/.test(n)) continue;
@@ -1096,7 +1133,9 @@ function worldData() {
     chains.push(cur);
   }
   // Keep only the parts on (or just off) the map: OSM hands back whole ways, tens of km long.
-  const near = (p: P) => p[0] > minX - 150 && p[0] < maxX + 150 && p[1] > minZ - 150 && p[1] < maxZ + 150;
+  // (The iron bridge leaves over the city's north edge and is in sight all the way across.)
+  const out = river ? 360 : 150;
+  const near = (p: P) => p[0] > minX - out && p[0] < maxX + out && p[1] > minZ - out && p[1] < maxZ + out;
   const clipped: typeof railLines = [];
   for (const l of chains) {
     let run: P[] = [], ys: number[] = [];
@@ -1136,7 +1175,7 @@ function worldData() {
     }
   }
   return {
-    version: 1, bounds: [minX, minZ, maxX, maxZ], nodes, edges, areas, places, rails, stations,
+    version: 1, bounds: [minX, minZ, maxX, maxZ], nodes, edges, areas, places, rails, stations, rivers,
     buildings: { count: counts.length, counts: b64(new Uint8Array(counts)), heights: b64(new Uint8Array(heights)), coords: b64(new Int16Array(coords)) },
   };
 }

@@ -43,6 +43,8 @@ export const COLORS = {
   buildingTall: '#464c51',
   water: '#2f5878',
   green: '#3c5a35',
+  /** A river's banks. */
+  sand: '#6b6248',
   /** Aprons, runways and other open paving. */
   paved: '#474d52',
   roadEdge: '#1d1f21',
@@ -109,7 +111,7 @@ export function* paint(g: Ctx, s: Indexed, left: number, top: number, scale: num
     g.beginPath();
     line(a.pts, 0, a.pts.length / 2, 1);
     g.closePath();
-    g.fillStyle = a.k === 'water' ? COLORS.water : a.k === 'green' ? COLORS.green : COLORS.paved;
+    g.fillStyle = a.k === 'water' ? COLORS.water : a.k === 'green' ? COLORS.green : a.k === 'sand' ? COLORS.sand : COLORS.paved;
     g.fill();
   }
   yield;

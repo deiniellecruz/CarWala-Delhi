@@ -1,21 +1,30 @@
 import type { Edge, RoadGraph } from './RoadGraph';
 import type { WallSign } from './Boundary';
+import { inCity, riverside } from '../yamuna';
 
 /**
  * Signs for the flyovers that run up to the city wall: a board on the wall at the deck's end, and
  * one beside the foot of the ramp, so nobody climbs a deck that leads out of the map unawares.
  */
 export function roadEndSigns(graph: RoadGraph, rects: readonly (readonly number[])[]): WallSign[] {
-  const inside = (x: number, z: number, m = 0) => rects.some((r) => x > r[0] + m && x < r[2] - m && z > r[1] + m && z < r[3] - m);
+  const inside = (x: number, z: number, m = 0) => inCity(rects, x, z, m);
+  const wet = (x: number, z: number) => riverside(x, z) !== 0;
   const out: WallSign[] = [];
   const footed = new Set<number>();
   // Most roads stay well inside one part of the city: their ends and their length say so at once.
-  const deep = (e: Edge) => rects.some((r) => Math.min(e.xs[0] - r[0], r[2] - e.xs[0], e.zs[0] - r[1], r[3] - e.zs[0]) > e.len + 2);
+  const deep = (e: Edge) => !wet(e.xs[0], e.zs[0]) && !wet(e.xs[e.xs.length - 1], e.zs[e.xs.length - 1]) && rects.some((r) => Math.min(e.xs[0] - r[0], r[2] - e.xs[0], e.zs[0] - r[1], r[3] - e.zs[0]) > e.len + 2);
   for (const e of graph.edges) {
     if (e.out === 2 || deep(e) || e.ys.every((y) => y < 2)) continue;
     for (const dir of e.oneway ? [1] : [1, -1]) {
       const end = crossing(e, dir, inside);
       if (!end || end.y < 2) continue;
+      // A bridge over the Yamuna: closed on the far bank, square across the deck, where there is no wall to fix a board to.
+      if (riverside(end.x, end.z) < 0) {
+        const n: [number, number] = [-end.dx, -end.dz], back = (m: number): [number, number] => [end.x + n[0] * m, end.z + n[1] * m];
+        out.push({ at: back(6.2), n, y: end.y + 0.75, bar: 2 * e.halfW, title: '', arrow: 0, lines: [] });
+        out.push({ at: back(1.6), n, y: end.y, stand: true, title: 'Road ends', arrow: 0, warn: true, lines: ['शहर की सीमा · City limits'] });
+        continue;
+      }
       // (Flat on the wall, whichever way the road meets it.)
       const nx = inside(end.x + 1.5, end.z) ? 1 : inside(end.x - 1.5, end.z) ? -1 : 0, nz = inside(end.x, end.z + 1.5) ? 1 : -1;
       const flat = inside(end.x + 1.5, end.z) !== inside(end.x - 1.5, end.z);

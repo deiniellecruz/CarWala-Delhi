@@ -235,6 +235,9 @@ export class Social {
     // (Streets are drawn over each other in places: not where another one's traffic goes.)
     const on = c.graph.nearest(x, z, 14, (q) => q !== e && !q.pedestrian);
     if (on && on.d < on.edge.halfW + r) return NaN;
+    // (Nor, on the inside of a bend, over the kerb of this one.)
+    const own = sw > 0 && kerbside ? c.graph.nearest(x, z, 14, (q) => q === e) : null;
+    if (own && own.d < e.halfW + 0.05) return NaN;
     for (const sc of this.scenes) if ((sc.x - x) ** 2 + (sc.z - z) ** 2 < (r + Math.max(sc.along, sc.across) + 1.1) ** 2) return NaN;
     for (const o of [-along, 0, along]) if (c.solid(x + t.dx * o, z + t.dz * o, across + 0.35)) return NaN;
     return lat;

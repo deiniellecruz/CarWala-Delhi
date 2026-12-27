@@ -34,6 +34,7 @@ const EVENT_ICON: Record<string, { color: string; glyph: string; name: string }>
   timetrial: { color: '#4fd1ff', glyph: '⏱', name: 'Time trial' },
   rush: { color: '#ffd21f', glyph: '✦', name: 'Checkpoint rush' },
   delivery: { color: '#7ddc6a', glyph: '▣', name: 'Delivery' },
+  kidnap: { color: '#f4f4f0', glyph: '!', name: 'Omni job' },
 };
 
 /** Marks of what the search found. */
@@ -45,7 +46,7 @@ const FONT = {
   place: `600 14px ${UI}`, minor: `600 13px ${UI}`, street: `600 12.5px ${UI}`,
 };
 /** How far in (px per metre) each kind of place name shows. */
-const PLACE_K: Record<string, number> = { landmark: 0.22, place: 0.26, flyover: 0.45, worship: 0.8, minor: 1 };
+const PLACE_K: Record<string, number> = { river: 0, landmark: 0.22, place: 0.26, flyover: 0.45, worship: 0.8, minor: 1 };
 /** Closer in than this the areas' names give way to the places in them. */
 const AREA_K = 0.2;
 const MAX_K = 3.8;
@@ -398,8 +399,8 @@ export class BigMap {
       if (!map.inMap(p.x, p.z) || sights.has(`${p.x},${p.z}`) || taken(p.name, p.x, p.z)) continue;
       const minor = p.kind === 'minor' || p.kind === 'worship';
       out.push(this.item({
-        id: `place:${p.x},${p.z}`, kind: 'place', layer: 'places', x: p.x, z: p.z, title: p.name, pri: minor ? 8 : 6, nameK: PLACE_K[p.kind] ?? 0.5,
-        font: minor ? FONT.minor : FONT.place, colour: p.kind === 'flyover' ? '#a9dcff' : minor ? '#d0d4d9' : '#f0f0f0',
+        id: `place:${p.x},${p.z}`, kind: 'place', layer: 'places', x: p.x, z: p.z, title: p.name, pri: p.kind === 'river' ? 0.5 : minor ? 8 : 6, nameK: PLACE_K[p.kind] ?? 0.5,
+        font: minor ? FONT.minor : FONT.place, colour: p.kind === 'flyover' || p.kind === 'river' ? '#a9dcff' : minor ? '#d0d4d9' : '#f0f0f0',
       }));
     }
     const was = new Map(this.items.map((i) => [i.id, i]));
@@ -618,7 +619,7 @@ export class BigMap {
     for (const m of map.monuments) out.push({ kind: 'sight', name: m.name, sub: 'Monument', x: m.x, z: m.z, spot: -1 });
     for (const s of map.stations) out.push({ kind: 'metro', name: s.name.replace(/ Metro Station$/i, ''), sub: 'Metro station', x: s.x, z: s.z, spot: -1, also: `${plain(s.name)} metro station` });
     for (const b of map.blips) if (b.kind !== 'checkpoint' && b.label) out.push({ kind: 'event', name: b.label, sub: EVENT_ICON[b.event ?? '']?.name ?? 'Event', x: b.x, z: b.z, spot: -1 });
-    for (const q of map.graph.places) out.push({ kind: 'place', name: q.name, sub: q.kind === 'flyover' ? 'Flyover' : q.kind === 'worship' ? 'Place of worship' : 'Place', x: q.x, z: q.z, spot: -1 });
+    for (const q of map.graph.places) out.push({ kind: 'place', name: q.name, sub: q.kind === 'river' ? 'River' : q.kind === 'flyover' ? 'Flyover' : q.kind === 'worship' ? 'Place of worship' : 'Place', x: q.x, z: q.z, spot: -1 });
     for (const [name, kind, x, z] of this.names) out.push({ kind: 'place', name, sub: kind, x, z, spot: -1 });
     // Each street once, where it is nearest.
     const near = new Map<string, { x: number; z: number; d: number }>();

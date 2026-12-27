@@ -48,7 +48,7 @@ export function paintFarGround(graph: RoadGraph) {
   };
   for (const a of graph.areas) {
     line(a.pts.length / 2, (i) => [a.pts[i * 2], a.pts[i * 2 + 1]]);
-    g.fillStyle = (a.k as string) === 'water' ? '#4d6670' : a.k === 'green' ? '#5f6d3c' : '#8a877e';
+    g.fillStyle = (a.k as string) === 'water' ? '#4d6670' : a.k === 'green' ? '#5f6d3c' : a.k === 'sand' ? '#9a8a68' : '#8a877e';
     g.fill();
   }
   g.lineCap = g.lineJoin = 'round';

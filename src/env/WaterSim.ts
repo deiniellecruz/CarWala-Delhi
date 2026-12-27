@@ -54,6 +54,8 @@ export class WaterSim {
     churn: uniform(0),
     count: uniform(0, 'int'),
     keep: uniform(0),
+    /** Cells the current moves the water on by in this step. */
+    on: uniform(new THREE.Vector2()),
   };
   private list = Array.from({ length: SOURCES }, () => new THREE.Vector4());
   private n = 0;
@@ -61,10 +63,13 @@ export class WaterSim {
   private quiet = CALM;
   private x = 0;
   private z = 0;
+  // How far the current has carried the ripples past whole cells (m).
+  private cx = 0;
+  private cz = 0;
   private last: Hull = { x: 0, z: 0, yaw: 0, hw: 1, hl: 2, depth: 0 };
 
   constructor(private renderer: THREE.WebGPURenderer) {
-    const { u } = this, at = (dx: number, dy: number): any => this.state.sample(uv().add(vec2(dx / SIM.n, dy / SIM.n)));
+    const { u } = this, at = (dx: number, dy: number): any => this.state.sample(uv().add(vec2(dx, dy).sub(u.on).div(SIM.n)));
     const drops: any = uniformArray(this.list, 'vec4');
     // From the middle of the window to this cell, in metres.
     const here = (): any => fract((uv() as any).sub(u.mid).add(0.5)).sub(0.5).mul(SIM.size);
@@ -123,8 +128,9 @@ export class WaterSim {
     const vm = new THREE.NodeMaterial();
     vm.name = 'water-waves';
     vm.fragmentNode = Fn(() => {
-      const c = at(0, 0);
-      const g = vec2(at(1, 0).x.sub(at(-1, 0).x), at(0, 1).x.sub(at(0, -1).x)).div(2 * CELL);
+      const see = (dx: number, dy: number): any => this.state.sample(uv().add(vec2(dx / SIM.n, dy / SIM.n)));
+      const c = see(0, 0);
+      const g = vec2(see(1, 0).x.sub(see(-1, 0).x), see(0, 1).x.sub(see(0, -1).x)).div(2 * CELL);
       return vec4(g.mul(1.7), c.z, c.x);
     })();
     this.show = new THREE.QuadMesh(vm);
@@ -166,8 +172,8 @@ export class WaterSim {
     this.z = z;
   }
 
-  /** Once a frame: the car's hull (depth 0: out of the water) and how much it churns (0..1). */
-  update(dt: number, h: Hull, churn: number) {
+  /** Once a frame: the car's hull (depth 0: out of the water), how much it churns (0..1), the current (m/s) and the quality (0 to 2). */
+  update(dt: number, h: Hull, churn: number, stream: { x: number; z: number }, fine: number) {
     const u = this.u, l = this.last;
     const wet = h.depth > 0.01 || l.depth > 0.01;
     if (wet) this.quiet = 0;
@@ -186,13 +192,20 @@ export class WaterSim {
     }
     const fresh = waterU.live.value === 0 || Math.max(Math.abs(mx), Math.abs(mz)) > 8;
     this.moveTo(hx, hz);
-    this.due = Math.min(this.due + dt * HZ, 3);
+    // (Slower waves at low quality, for one step a frame at most.)
+    this.due = Math.min(this.due + dt * HZ, fine ? 3 : 1.5);
+    this.cx += stream.x * dt;
+    this.cz += stream.z * dt;
     const steps = Math.floor(this.due);
     this.due -= steps;
     (u.mid.value as THREE.Vector2).set(wrap(hx / SIM.size), wrap(hz / SIM.size));
     (u.bankMid.value as THREE.Vector2).set(wrap(hx / 512), wrap(hz / 512));
     u.churn.value = churn;
     for (let i = 0; i < steps; i++) {
+      const on = u.on.value as THREE.Vector2;
+      on.set(i ? 0 : Math.trunc(this.cx / CELL), i ? 0 : Math.trunc(this.cz / CELL));
+      this.cx -= on.x * CELL;
+      this.cz -= on.y * CELL;
       // The hull goes from where it was to where it is over the steps.
       const t0 = i / steps, t1 = (i + 1) / steps;
       this.pose(u.was.value as THREE.Vector4, jump ? h : l, h, t0);
@@ -210,6 +223,9 @@ export class WaterSim {
       Object.assign(l, h);
       this.draw(this.show, waterU.waves);
     }
+    (waterU.carried.value as THREE.Vector2).set(this.cx, this.cz);
+    const d = waterU.drift.value as THREE.Vector2;
+    d.set(d.x + stream.x * dt, d.y + stream.z * dt);
     this.middle.set(hx, hz);
     waterU.live.value = 1;
     this.sheet.visible = true;
@@ -226,7 +242,7 @@ export class WaterSim {
 
   private pose(out: THREE.Vector4, a: Hull, b: Hull, t: number) {
     const y = a.yaw + Math.atan2(Math.sin(b.yaw - a.yaw), Math.cos(b.yaw - a.yaw)) * t;
-    out.set(a.x + (b.x - a.x) * t - this.x, a.z + (b.z - a.z) * t - this.z, Math.sin(y), Math.cos(y));
+    out.set(a.x + (b.x - a.x) * t - this.x - this.cx, a.z + (b.z - a.z) * t - this.z - this.cz, Math.sin(y), Math.cos(y));
   }
 
   private draw(q: THREE.QuadMesh, to: THREE.RenderTarget) {

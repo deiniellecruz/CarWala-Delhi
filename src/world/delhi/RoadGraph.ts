@@ -34,7 +34,9 @@ export interface WorldJson {
   bounds: [number, number, number, number];
   nodes: [number, number, number][];
   edges: RawEdge[];
-  areas: { k: 'water' | 'green'; pts: number[] }[];
+  areas: { k: 'water' | 'green' | 'sand'; pts: number[] }[];
+  /** Rivers: the middle of each, listed downstream (x, z pairs), and its typical width (m). Its surface is in `areas`. */
+  rivers?: { n: string; w: number; pts: number[] }[];
   places: { name: string; x: number; z: number; kind: string }[];
   /** Rail lines: name, metro flag, OSM colour, x/z pairs, track-bed height per point (−12 = underground). */
   rails?: RawRail[];
@@ -96,6 +98,7 @@ export class RoadGraph {
   readonly adj: number[][];
   readonly bounds: [number, number, number, number];
   readonly areas: WorldJson['areas'];
+  readonly rivers: NonNullable<WorldJson['rivers']>;
   readonly places: WorldJson['places'];
   readonly rails: RawRail[];
   readonly stations: NonNullable<WorldJson['stations']>;
@@ -120,6 +123,7 @@ export class RoadGraph {
   constructor(w: WorldJson) {
     this.bounds = w.bounds;
     this.areas = w.areas;
+    this.rivers = w.rivers ?? [];
     this.places = w.places;
     this.rails = w.rails ?? [];
     this.stations = w.stations ?? [];

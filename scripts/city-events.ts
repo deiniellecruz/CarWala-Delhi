@@ -41,6 +41,12 @@ const PLANS: Plan[] = [
   { id: 'airport:circuit0', kind: 'circuit', name: 'Terminal 3 Lap', via: [['secondary_link', 7214, -5318], ['secondary', 8374, -5050], ['secondary', 7731, -4987]], laps: 2, pace: 18, step: 420 },
   { id: 'airport:sprint0', kind: 'sprint', name: 'Airport Perimeter Run', via: [['tertiary', 10640, -4420], ['tertiary', 11700, -5920], ['tertiary', 8400, -6895]], pace: 20, step: 600 },
   { id: 'highway:circuit0', kind: 'circuit', name: 'Vasant Vihar Lap', via: [['Paschimi Marg', 2052, -3635], ['Poorvi Marg', 1465, -4379], ['Poorvi Marg', 1158, -4285]], laps: 2, pace: 15, step: 330 },
+  // Omni jobs: start, pick-up, hideout.
+  { id: 'omni0', kind: 'kidnap', name: 'Builder ji Ki Sair', via: [['', -5159.3, 5512.9], ['', -5569.6, 5493.5], ['', -5933.3, 4583.1]], pace: 14.5, step: 9e9, mult: 2.4 },
+  { id: 'central:omni0', kind: 'kidnap', name: 'Seth in the Omni', via: [['', -4205.6, 3427.2], ['', -4686.7, 3115.1], ['', -4695.7, 2041.4]], pace: 14.5, step: 9e9, mult: 2.4 },
+  { id: 'lodhi:omni0', kind: 'kidnap', name: 'Khan Market Khokha', via: [['', -3809, 130.6], ['', -4132.6, 503.7], ['', -3369.3, 1150.5]], pace: 14.5, step: 9e9, mult: 2.4 },
+  { id: 'south:omni0', kind: 'kidnap', name: 'Hauz Khas Hafta', via: [['', -639.2, -4790.8], ['', -845.7, -4073], ['', -954.2, -2380.2]], pace: 14.5, step: 9e9, mult: 2.4 },
+  { id: 'highway:omni0', kind: 'kidnap', name: 'Farmhouse Deal', via: [['', 1352.1, -3754.4], ['', 1695.6, -3214.7], ['', 976.4, -4356.2]], pace: 14.5, step: 9e9, mult: 2.4 },
 ];
 
 const root = new URL('../', import.meta.url), file = new URL('src/game/events.city.json', root);
@@ -53,7 +59,7 @@ const out = PLANS.flatMap((p) => {
   const was = old.delhi.find((e) => e.id === p.id);
   if (was && !again.has(p.id) && !again.has('all')) return [was];
   const pts = p.via.map(([road, x, z], i) => {
-    if (p.strip) return { x, z };
+    if (p.strip || p.kind === 'kidnap') return { x, z };
     // On the carriageway that goes the race's way.
     const last = i + 1 === p.via.length, to = p.via[last ? (p.kind === 'circuit' ? 0 : i) : i + 1], from = p.via[last && p.kind !== 'circuit' ? i - 1 : i];
     const dx = to[1] - from[1], dz = to[2] - from[2];
@@ -92,12 +98,14 @@ const out = PLANS.flatMap((p) => {
     }
     len += d;
   }
+  // (An Omni job has two stops: where he stands, and the hideout.)
+  if (p.kind === 'kidnap') cps.splice(0, cps.length, { x: r2(pts[1].x), z: r2(pts[1].z) });
   cps.push({ x: r2(route[route.length - 2]), z: r2(route[route.length - 1]) });
   const laps = p.laps ?? 1, all = total * laps, gold = Math.round(all / p.pace), base = Math.round((all * 0.9 * (p.mult ?? 1)) / 50) * 50;
   console.log(`${p.id.padEnd(20)} ${Math.round(all)} m, ${cps.length} checkpoints, gold ${gold} s, turning ${((turn / total) * 1000).toFixed(1)} rad/km, straight line ${Math.round(Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].z - pts[pts.length - 1].z))} m`);
   const e: EventDef = {
     id: p.id, kind: p.kind, name: p.name, start: { x: r2(route[0]), z: r2(route[1]), yaw: Math.round(Math.atan2(route[2] - route[0], route[3] - route[1]) * 1e4) / 1e4 }, checkpoints: cps, laps,
-    medals: [gold, Math.round(gold * 1.18), Math.round(gold * 1.4)], reward: [base * 2, Math.round(base * 1.3), base], length: r2(all),
+    medals: p.kind === 'kidnap' ? [gold + 12, Math.round(gold * 1.25) + 12, Math.round(gold * 1.6) + 20] : [gold, Math.round(gold * 1.18), Math.round(gold * 1.4)], reward: [base * 2, Math.round(base * 1.3), base], length: r2(all),
   };
   if (p.rivals) e.rivals = p.rivals;
   if (p.strip) e.strip = p.strip;

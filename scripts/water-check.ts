@@ -3,8 +3,11 @@
  *
  *   - every lake in world.json is found (once), with its middle under water and its bank dry;
  *   - no road, bridge or track at grade is in the water;
- *   - each car of the catalogue, in a lake as deep as they come, moves off forwards and backwards from a
- *     standstill, and is slowed hard when it runs in at speed.
+ *   - a made-up river in two pieces is one water, runs the way its line says, fastest in the middle;
+ *   - each car of the catalogue, driven in at speed, thrown about and left to float, never has the water higher
+ *     than its limit, which is below its windows; it is slowed hard going in, and drifts with the current;
+ *   - from the middle of a river 400 m wide it gets to either bank, forwards and backwards, and makes way
+ *     straight against the current.
  *
  * Run: node scripts/water-check.ts
  */
@@ -61,6 +64,41 @@ for (const e of graph.edges) for (let i = 1; i < e.xs.length; i++) {
     }
   }
 }
+// Against the plain way of finding out whether a point is in an outline.
+const plain = (p: Float32Array, x: number, z: number) => {
+  let c = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (p[i + 1] > z !== p[j + 1] > z && x < ((p[j] - p[i]) * (z - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) c = !c;
+  return c;
+};
+let odd = 0;
+const dry = new WaterMap({ areas: graph.areas, edges: [], rails: [] });
+for (const b of dry.bodies) for (let i = 0; i < 60; i++) {
+  const x = b.box[0] + (b.box[2] - b.box[0]) * Math.random(), z = b.box[1] + (b.box[3] - b.box[1]) * Math.random();
+  if (dry.at(x, z, w).sd > 0 !== dry.bodies.some((q) => plain(q.pts, x, z)) && Math.abs(w.sd) > 0.05) odd++;
+}
+check(odd === 0, `the quick look-up agrees with the outlines (${odd} points differ)`);
+{
+  // A river 400 m wide that bends, cut in two at z = 0, running south (−z), and a lake beside it.
+  const bend = (z: number) => 200 * Math.sin(z / 900), zs = Array.from({ length: 31 }, (_, i) => -1500 + i * 100);
+  const piece = (a: number[]) => [...a.flatMap((z) => [bend(z) + 200, z]), ...[...a].reverse().flatMap((z) => [bend(z) - 200, z])];
+  const river = new WaterMap({
+    areas: [zs.filter((z) => z <= 0), zs.filter((z) => z >= 0)].map((a) => ({ k: 'water' as const, pts: piece(a) })).concat([{ k: 'water', pts: [900, 0, 1100, 0, 1100, 200, 1000, 260, 900, 200] }]),
+    edges: [], rails: [], rivers: [{ n: 'Test', w: 400, pts: [...zs].reverse().flatMap((z) => [bend(z), z]) }],
+  });
+  const u = { x: 0, z: 0 }, look = (x: number, z: number) => (river.at(x, z, w), river.flow(x, z, w.sd, w.kind, u), Math.hypot(u.x, u.z));
+  let seam = 99, least = 99, most = 0, wrong = 0;
+  for (let x = -150; x <= 150; x += 10) seam = Math.min(seam, (look(x, 0.2), w.sd), (look(x, -0.2), w.sd));
+  for (let z = -1400; z <= 1400; z += 37) {
+    const mid = look(bend(z), z), slope = (200 / 900) * Math.cos(z / 900);
+    if ((u.z * -1 + u.x * -slope) / mid / Math.hypot(1, slope) < 0.97) wrong++;
+    least = Math.min(least, mid);
+    most = Math.max(most, mid, look(bend(z) + 196, z) * 3);
+  }
+  check(seam > 40, `no bank where two pieces of a river meet (${seam.toFixed(1)} m)`);
+  check(wrong === 0 && least > 1 && most < 1.6, `it runs along its line (${wrong} wrong; ${least.toFixed(2)} to ${most.toFixed(2)} m/s in the middle, under a third of that at the bank)`);
+  check(look(1000, 100) === 0 && river.depth(1000, 100) > 2, 'the lake beside it stands still, and is deep');
+  console.log(`made-up river: ${look(0, 50).toFixed(2)} m/s in the middle, ${look(bend(50) + 190, 50).toFixed(2)} at 10 m from the bank, ${river.depth(0, 50).toFixed(1)} m deep`);
+}
 const N = 200000, q0 = performance.now();
 for (let i = 0; i < N; i++) map.at(1500 + (i % 500) * 0.8, -5600 + Math.floor(i / 500) * 0.6, w);
 const each = ((performance.now() - q0) / N) * 1e6;
@@ -69,11 +107,11 @@ console.log(`${outlines.length} outlines, ${map.bodies.length} bodies of water (
 console.log(`${(metres / 1000).toFixed(0)} km of road: ${wet} points in water at grade, ${over} on bridges over it`);
 console.log(`built in ${built.toFixed(0)} ms, ${each.toFixed(0)} ns a look-up by a lake; lake bed ${[1, 2, 5, 10].map((d) => `${bed(d, 0).toFixed(2)} m at ${d}`).join(', ')}`);
 
-// Every car in the deepest lake there is, on grass, soaked, in poor repair.
+// Every car, soaked, on grass, in poor repair, in water far deeper than it is tall.
 const { CARS } = await import('../src/cars/catalog.ts');
 const { applyCar, noUpgrades } = await import('../src/cars/upgrades.ts');
-const { wade, waterForce } = await import('../src/game/wade.ts');
-const DT = 1 / 120, DEEPEST = 0.8, GRASS = 2;
+const { Afloat, wade } = await import('../src/game/wade.ts');
+const DT = 1 / 120, GRASS = 2, STREAM = 1.3;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ex = (await WebAssembly.instantiate(readFileSync(new URL('../src/sim/generated/carwala_sim.wasm', import.meta.url)), {})).instance.exports as any;
 ex.sim_init(DT);
@@ -88,39 +126,72 @@ const bridge = {
   getParam: (i: number) => ex.sim_param_get(i),
 };
 const look = { color: 0, finish: 'gloss', rim: 0, rimColor: 0, spoiler: 0, ride: 0, underglow: -1, tint: 0, stripes: 0, stripeColor: 0, plate: '' };
-const f = { x: 0, z: 0, front: 0, rear: 0 }, rows: string[] = [];
+const rows: string[] = [];
+type Drive = { throttle?: number; brake?: number; steer?: (t: number, yaw: number) => number; entry?: number; bed?: (z: number, x: number) => number; ux?: number; uz?: number; until?: (z: number, x: number) => boolean };
 for (const def of CARS) {
-  /** Runs for `secs` and returns the speed along the nose (m/s) and the metres covered. */
-  const run = (secs: number, depth: number, throttle: number, brake: number, entry = 0) => {
+  const spec = wade(def), sh = def.shape;
+  check(spec.limit < def.height * 0.62 && (!sh || (spec.limit < sh.belt && spec.limit <= sh.noseH + 0.1)), `${def.id}: the water (${spec.limit.toFixed(2)} m) stays below the windows and off the bonnet`);
+  /** Runs for `secs`: speed along the nose (m/s), metres covered, the highest the water stood in the middle and at a corner, and the bob. (As src/game/Wading.ts does it.) */
+  const run = (secs: number, o: Drive) => {
     ex.sim_init(DT);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     applyCar(bridge as any, def, { upgrades: noUpgrades(), look, compound: -1, damage: 1 } as any, 0);
     ex.sim_set_ground_surface(GRASS);
-    ex.sim_set_conditions((def.power ?? 1) * 0.65, depth ? 1 : 0);
     ex.sim_set_spawn(0, 1.2, 0, 0);
     ex.sim_reset_car();
     ex.sim_set_input(0, 0, 0, 0);
     for (let i = 0; i < 120; i++) ex.sim_step();
-    const st = () => new Float32Array(ex.memory.buffer, ex.sim_state_ptr(), 72), mass = ex.sim_param_get(paramIndex('mass')), w = wade(def);
-    const s0 = st(), z0 = s0[2];
-    if (entry) ex.sim_apply_car_impulse(0, 0, mass * entry, s0[0], s0[1], s0[2]);
-    ex.sim_set_input(throttle, brake, 0, 0);
-    for (let i = 0; i < secs / DT; i++) {
-      if (depth) {
-        const s = st(), k = mass * DT, arm = def.wheelbase / 2, x = s[0], y = s[1], z = s[2], yaw = Math.atan2(2 * (s[3] * s[5] + s[6] * s[4]), 1 - 2 * (s[3] * s[3] + s[4] * s[4]));
-        waterForce(w, depth, depth, ex.sim_car_velocity(0), ex.sim_car_velocity(2), i * DT, f);
-        for (const [e, up] of [[1, f.front], [-1, f.rear]]) ex.sim_apply_car_impulse(f.x * k * 0.5, up * k, f.z * k * 0.5, x + Math.sin(yaw) * arm * e, y, z + Math.cos(yaw) * arm * e);
-      }
+    const st = () => new Float32Array(ex.memory.buffer, ex.sim_state_ptr(), 72), mass = ex.sim_param_get(paramIndex('mass')), car = new Afloat(), bed = o.bed ?? (() => 5), beds = new Float32Array(4);
+    car.fit(def);
+    const s0 = st().slice(), m = { vx: 0, vz: 0, sy: 0, cy: 1, yaw: 0, steer: 0, drive: 0, ux: o.ux ?? 0, uz: o.uz ?? 0 }, arm = def.wheelbase / 2, hw = def.width * 0.45;
+    car.y = o.entry ? 0 : Math.min(car.rest, bed(0, 0));
+    // (Brought up to speed bit by bit: one great shove would throw the rider off.)
+    for (let n = 0; o.entry && n < 60; n++) {
+      ex.sim_apply_car_impulse(0, 0, (mass * o.entry) / 60, st()[0], st()[1], st()[2]);
       ex.sim_step();
     }
-    return { v: ex.sim_car_velocity(2) as number, d: st()[2] - z0 };
+    s0[2] = st()[2];
+    let high = 0, corner = -9, tilt = 0, down = 0, i = 0;
+    for (; i < secs / DT; i++) {
+      const s = st(), k = mass * DT, x = s[0], y = s[1], z = s[2], yaw = Math.atan2(2 * (s[3] * s[5] + s[6] * s[4]), 1 - 2 * (s[3] * s[3] + s[4] * s[4]));
+      if (o.until?.(z - s0[2], x)) break;
+      const sy = (m.sy = Math.sin(yaw)), cy = (m.cy = Math.cos(yaw)), t = s[11] - s[12];
+      m.vx = ex.sim_car_velocity(0);
+      m.vz = ex.sim_car_velocity(2);
+      m.yaw = s[19];
+      m.steer = s[7];
+      m.drive = s[10] < 0 ? -t : t;
+      for (let c = 0; c < 4; c++) beds[c] = bed(z - s0[2] + cy * (c < 2 ? arm : -arm) - sy * (c & 1 ? -hw : hw), x + sy * (c < 2 ? arm : -arm) + cy * (c & 1 ? -hw : hw));
+      car.step(DT, beds, m);
+      car.push(ex.sim_apply_car_impulse, DT, mass, x, y, z, 2 * (s[3] * s[4] + s[6] * s[5]), 2 * (s[4] * s[5] - s[6] * s[3]), m);
+      ex.sim_set_conditions((def.power ?? 1) * 0.65, Math.min(1, car.y * 2.2));
+      ex.sim_set_input(o.throttle ?? 0, o.brake ?? 0, o.steer?.(i * DT, yaw) ?? 0, 0);
+      high = Math.max(high, car.y);
+      corner = Math.max(corner, car.y + (car.pitch * def.length) / 2 - car.nose);
+      tilt = Math.max(tilt, Math.abs(car.pitch), Math.abs(car.roll));
+      if (def.style === 'bike' || def.style === 'auto') down += st()[24 + 11 + 12] ? 1 : 0;
+      ex.sim_step();
+    }
+    const s = st();
+    return { v: ex.sim_car_velocity(2) as number, vx: ex.sim_car_velocity(0) as number, z: s[2] - s0[2], x: s[0] - s0[0], t: i * DT, high, corner, tilt, down: down * DT, ok: Number.isFinite(s[0] + s[1] + s[2] + car.y), y: s[1] - s0[1] };
   };
-  const ahead = run(6, DEEPEST, 1, 0), back = run(6, DEEPEST, 0, 1), fast = run(1.5, DEEPEST, 1, 0, 20), dry = run(1.5, 0, 1, 0, 20);
-  check(ahead.d > 5 && ahead.v > 1, `${def.id} drives off forwards (${ahead.d.toFixed(1)} m in 6 s, ${(ahead.v * 3.6).toFixed(0)} km/h)`);
-  check(back.d < -4 && back.v < -0.8, `${def.id} backs out (${back.d.toFixed(1)} m in 6 s, ${(back.v * 3.6).toFixed(0)} km/h)`);
-  check(def.model === 'tank' || fast.v < dry.v * 0.75, `${def.id} is slowed by the water (72 km/h to ${(fast.v * 3.6).toFixed(0)} in 1.5 s, ${(dry.v * 3.6).toFixed(0)} on land)`);
-  rows.push(`${def.id.padEnd(14)} ahead ${(ahead.v * 3.6).toFixed(0).padStart(3)} km/h  back ${(-back.v * 3.6).toFixed(0).padStart(3)}  72 in: ${(fast.v * 3.6).toFixed(0).padStart(3)} (land ${(dry.v * 3.6).toFixed(0)})`);
+  // A bank as the lake's: 6 m of land, then down.
+  const shore = (z: number) => bed(z - 6, 0), slow = 0.6;
+  const fast = run(1.5, { entry: 22, throttle: 1, bed: shore }), land = run(1.5, { entry: 22, throttle: 1, bed: () => 0 });
+  const thrown = run(12, { entry: 22, throttle: 1, bed: shore, steer: (t) => Math.sign(Math.sin(t * 1.4)) }), left = run(25, { uz: 0, ux: STREAM });
+  for (const r of [fast, thrown, left]) check(r.ok && r.high <= spec.limit + 1e-3 && r.corner < 1e-3 && r.down === 0, `${def.id} stays up (water at ${r.high.toFixed(2)} m of ${spec.limit.toFixed(2)}, ${r.corner.toFixed(2)} m over the nose, ${r.down.toFixed(1)} s fallen over)`);
+  check(def.model === 'tank' || fast.v < land.v * 0.8, `${def.id} is slowed by the water (79 km/h to ${(fast.v * 3.6).toFixed(0)} in 1.5 s, ${(land.v * 3.6).toFixed(0)} on land)`);
+  check(def.armour || def.model || def.style === 'bike' ? true : left.vx > 0.4 && left.vx < STREAM, `${def.id} is carried along by the current (${left.vx.toFixed(2)} m/s)`);
+  // Across: 200 m to the bank with the current from the side. Straight up against it: from a standstill.
+  const mid = (z: number) => bed(200 - Math.abs(z), 1), out = (z: number) => Math.abs(z) > 201;
+  // (Someone is at the wheel, who holds it straight.)
+  const ahead = run(90, { throttle: 1, bed: mid, ux: STREAM, until: out, steer: (_, yaw) => yaw * 2 }), back = run(120, { brake: 1, bed: mid, ux: STREAM, until: out, steer: (_, yaw) => -yaw * 2 });
+  const up = run(10, { throttle: 1, uz: -STREAM }), upBack = run(10, { brake: 1, uz: STREAM });
+  check(ahead.z > 200, `${def.id} gets out of a river forwards (${ahead.z.toFixed(0)} m in ${ahead.t.toFixed(0)} s)`);
+  check(back.z < -200, `${def.id} gets out of a river backwards (${back.z.toFixed(0)} m in ${back.t.toFixed(0)} s)`);
+  check(up.v > slow && upBack.v < -slow, `${def.id} makes way against the current (${up.v.toFixed(1)} and ${upBack.v.toFixed(1)} m/s)`);
+  rows.push(`${def.id.padEnd(9)} limit ${spec.limit.toFixed(2)} of ${def.height.toFixed(2)}, reached ${Math.max(fast.high, thrown.high).toFixed(2)}, tilt ${((Math.max(fast.tilt, thrown.tilt) * 180) / Math.PI).toFixed(0)}°  79 in: ${(fast.v * 3.6).toFixed(0).padStart(2)} (land ${(land.v * 3.6).toFixed(0)})  bank ahead ${ahead.t.toFixed(0).padStart(2)} s, back ${back.t.toFixed(0).padStart(2)} s  upstream ${(up.v * 3.6).toFixed(0)}/${(-upBack.v * 3.6).toFixed(0)} km/h  drifts ${left.vx.toFixed(2)} m/s`);
 }
-console.log(`fording ${DEEPEST} m, flat out for 6 s, and 1.5 s after running in at 72 km/h:\n  ${rows.join('\n  ')}`);
+console.log(`in deep water with a current of ${STREAM} m/s:\n  ${rows.join('\n  ')}`);
 console.log(failed ? `${failed} failed` : 'all good');
 process.exit(failed ? 1 : 0);

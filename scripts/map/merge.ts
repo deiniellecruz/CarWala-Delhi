@@ -11,6 +11,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { WorldJson } from '../../src/world/delhi/RoadGraph.ts';
 import { AREAS, WORLD } from '../../src/world/zones.ts';
+import { inCity } from '../../src/world/yamuna.ts';
 import { Projection } from './geo.ts';
 import { SEAMS, ZONES } from './zones.ts';
 
@@ -41,6 +42,7 @@ for (const a of AREAS) {
 // --- Roads ------------------------------------------------------------------------------
 const nodes: WorldJson['nodes'] = [], edges: WorldJson['edges'] = [], areas: WorldJson['areas'] = [];
 const places: WorldJson['places'] = [], rails: NonNullable<WorldJson['rails']> = [], stations: NonNullable<WorldJson['stations']> = [];
+const rivers: NonNullable<WorldJson['rivers']> = [];
 const counts: Buffer[] = [], heights: Buffer[] = [], coords: Int32Array[] = [];
 let buildings = 0;
 /** Where each part's nodes start. */
@@ -51,7 +53,9 @@ for (const { id, off: [ox, oz], w } of parts) {
   for (const [x, z, y] of w.nodes) nodes.push([r1(x + ox), r1(z + oz), y]);
   const shift = (pts: number[], round: (v: number) => number) => pts.map((v, i) => round(v + (i % 2 ? oz : ox)));
   for (const e of w.edges) edges.push({ ...e, a: e.a + b, b: e.b + b, pts: shift(e.pts, r1) });
-  for (const a of w.areas) areas.push({ ...a, pts: shift(a.pts, Math.round) });
+  // (A river keeps the tenths its banks were built to.)
+  for (const a of w.areas) areas.push({ ...a, pts: shift(a.pts, a.pts.some((v) => v % 1) ? r1 : Math.round) });
+  for (const r of w.rivers ?? []) rivers.push({ ...r, pts: shift(r.pts, Math.round) });
   for (const p of w.places) if (!places.some((q) => q.name === p.name && Math.hypot(q.x - p.x - ox, q.z - p.z - oz) < 700)) places.push({ ...p, x: Math.round(p.x + ox), z: Math.round(p.z + oz) });
   for (const r of w.rails ?? []) rails.push({ ...r, pts: shift(r.pts, r1) });
   for (const s of w.stations ?? []) if (!stations.some((q) => q.n === s.n && q.e === s.e && (!s.e || Math.hypot(q.x - s.x - ox, q.z - s.z - oz) < 30))) stations.push({ ...s, x: Math.round(s.x + ox), z: Math.round(s.z + oz) });
@@ -102,6 +106,11 @@ for (const s of SEAMS) {
   }
 }
 const rects = parts.map((p) => p.m.bounds.map((v: number, i: number) => r2(v + p.off[i % 2])) as [number, number, number, number]);
+// (The game draws a river itself when the middle of its corners is past the city: see outlineOf in src/world/yamuna.ts.)
+if (rivers.length) {
+  const o = areas.filter((q) => q.k === 'water').sort((p, q) => q.pts.length - p.pts.length)[0].pts, n = o.length / 2, x = o.reduce((s, v, i) => s + (i % 2 ? 0 : v), 0) / n, z = o.reduce((s, v, i) => s + (i % 2 ? v : 0), 0) / n;
+  if (rects.some((r) => x >= r[0] && x <= r[2] && z >= r[1] && z <= r[3])) throw new Error('the river would be drawn by nobody');
+}
 // What is left with a neighbour on the other side should have met something there (the rest is the city's edge).
 const taken = new Set(into.values());
 for (const m of SEAMS) {
@@ -145,7 +154,7 @@ for (const n of into.values()) {
 }
 const keptEdges = edges.filter((_, i) => !gone.has(i));
 // Whole roads are kept where they cross the city's edge, but the player can't get past the wall there.
-const past = (x: number, z: number) => rects.every((r) => x < r[0] - 5 || x > r[2] + 5 || z < r[1] - 5 || z > r[3] + 5);
+const past = (x: number, z: number) => !inCity(rects, x, z, -5);
 for (const e of keptEdges) {
   let n = 0;
   for (let i = 0; i < e.pts.length; i += 2) if (past(e.pts[i], e.pts[i + 1])) n++;
@@ -213,7 +222,7 @@ const manifest = {
 };
 const b64 = (l: Buffer[]) => Buffer.concat(l).toString('base64');
 const world = {
-  version: 2, bounds, nodes: keptNodes, edges: keptEdges, areas, places, rails, stations,
+  version: 2, bounds, nodes: keptNodes, edges: keptEdges, areas, rivers, places, rails, stations,
   // Quarter metres; 32-bit, since the city is wider than 16 bits of them.
   buildings: { count: buildings, wide: 1, counts: b64(counts), heights: b64(heights), coords: b64(coords.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))) },
 };

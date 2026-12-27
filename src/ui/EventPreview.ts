@@ -87,7 +87,7 @@ function streetCanvas(graph: RoadGraph, key: string, b: Box, W: number, H: numbe
   const hit = streets.get(key);
   if (hit) return hit;
   // Only the latest are kept: with over 80 events they would come to 55 MB.
-  if (streets.size >= 24) streets.delete(streets.keys().next().value!);
+  if (streets.size >= 40) streets.delete(streets.keys().next().value!);
   const dpr = 2;
   const c = document.createElement('canvas');
   c.width = W * dpr;
@@ -100,7 +100,7 @@ function streetCanvas(graph: RoadGraph, key: string, b: Box, W: number, H: numbe
     let inside = false;
     for (let i = 0; i < a.pts.length && !inside; i += 2) inside = a.pts[i] > b.x0 && a.pts[i] < b.x1 && a.pts[i + 1] > b.z0 && a.pts[i + 1] < b.z1;
     if (!inside) continue;
-    g.fillStyle = a.k === 'water' ? 'rgba(70,150,230,0.22)' : 'rgba(90,190,110,0.13)';
+    g.fillStyle = a.k === 'water' ? 'rgba(70,150,230,0.22)' : a.k === 'sand' ? 'rgba(214,190,130,0.13)' : 'rgba(90,190,110,0.13)';
     g.beginPath();
     for (let i = 0; i < a.pts.length; i += 2) g[i ? 'lineTo' : 'moveTo'](sx(b, W, a.pts[i]), sy(b, H, a.pts[i + 1]));
     g.fill();
@@ -123,22 +123,42 @@ function streetCanvas(graph: RoadGraph, key: string, b: Box, W: number, H: numbe
   return c;
 }
 
+const waiting = new WeakMap<Element, () => void>();
+let watcher: IntersectionObserver | null = null;
+/** Runs `draw` once `c` is on screen or nearly. */
+function soon(c: HTMLCanvasElement, draw: () => void) {
+  watcher ??= new IntersectionObserver((seen) => {
+    for (const q of seen) if (q.isIntersecting) {
+      watcher!.unobserve(q.target);
+      waiting.get(q.target)?.();
+      waiting.delete(q.target);
+    }
+  }, { rootMargin: '400px' });
+  waiting.set(c, draw);
+  watcher.observe(c);
+}
+
 /**
  * A preview element: street map (when the map is loaded) and the route on top, with the start
- * flag, finish chequer and checkpoints. `size`: 'card' or 'big' (the detail pane).
+ * flag, finish chequer and checkpoints. `size`: 'card' or 'big' (the detail pane). `later`: its
+ * streets are drawn when it is about to scroll into view (all 80-odd at once held up every click).
  */
-export function eventPreview(e: EventDef, graph: RoadGraph | null, size: 'card' | 'big'): HTMLElement {
+export function eventPreview(e: EventDef, graph: RoadGraph | null, size: 'card' | 'big', later = false): HTMLElement {
   const W = size === 'big' ? 420 : 280, H = size === 'big' ? 236 : 150;
   const pts = routeOf(e, graph);
   const b = boxFor(e, pts, W / H);
   const wrap = document.createElement('div');
   wrap.className = `ev-preview ${size}`;
   if (graph) {
-    const src = streetCanvas(graph, `${e.id}:${size}`, b, W, H);
     const c = document.createElement('canvas');
-    c.width = src.width;
-    c.height = src.height;
-    c.getContext('2d')!.drawImage(src, 0, 0);
+    const draw = () => {
+      const src = streetCanvas(graph, `${e.id}:${size}`, b, W, H);
+      c.width = src.width;
+      c.height = src.height;
+      c.getContext('2d')!.drawImage(src, 0, 0);
+    };
+    if (later) soon(c, draw);
+    else draw();
     wrap.append(c);
   } else wrap.classList.add('no-map');
   const P = (x: number, z: number) => `${sx(b, W, x).toFixed(1)},${sy(b, H, z).toFixed(1)}`;

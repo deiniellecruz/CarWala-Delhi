@@ -8,7 +8,7 @@ export type Rect = [number, number, number, number];
 
 /** Each area's colour on the map and in its list: the rim colour of its menu palette (style.css). */
 export const AREA_COLOUR: Record<string, string> = {
-  starter: '#ff4fa3', central: '#3fd0ff', lodhi: '#ffc85a', link: '#b996ff', south: '#7dffcf', highway: '#ff8250', airport: '#d4f25a',
+  starter: '#ff4fa3', central: '#3fd0ff', lodhi: '#ffc85a', link: '#b996ff', south: '#7dffcf', highway: '#ff8250', airport: '#d4f25a', yamuna: '#6fa8ff',
 };
 
 /** The hover/click target under a point: the nearest one within its radius plus `slop` px. */

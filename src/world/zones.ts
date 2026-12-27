@@ -32,6 +32,7 @@ export const AREAS: Area[] = [
   { id: 'south', name: 'Hauz Khas & Green Park', short: 'Hauz Khas', desc: 'Hauz Khas Village, Deer Park, Aurobindo Marg and the IIT gate. Cafés, students and the Outer Ring Road.', bbox: [28.54, 77.188, 28.566, 77.218] },
   { id: 'highway', name: 'NH-48 Expressway', short: 'NH-48', desc: 'Dhaula Kuan to Mahipalpur: the Gurgaon expressway, wide open and fast.', bbox: [28.54, 77.125, 28.6, 77.188] },
   { id: 'airport', name: 'Indira Gandhi Airport', short: 'Airport', desc: 'Terminal 3, the aprons and three runways to find your top speed on.', bbox: [28.535, 77.06, 28.58, 77.125] },
+  { id: 'yamuna', name: 'Yamuna Riverbank', short: 'Yamuna', desc: 'Ghats, sandbanks and vegetable fields between the Ring Road and the river, and the old iron bridge over it.', bbox: [28.6383, 77.2495, 28.6625, 77.2675] },
 ];
 
 /** Area bounds in the city's metres: [x0, z0, x1, z1]. */

@@ -1,6 +1,6 @@
 import { type P, add, sub, scale, dot, norm, perp, dist, cumulative, at, slice, miters, cleanRing, positive, signedArea, centroid, SegmentGrid } from './geo.ts';
 import { MAT, SURF, PROP, type TileWorld, type V3 } from './mesh.ts';
-import { isYes, carriagewaysNear, pierClear, portalFrame, PIERS, type OsmWay, type RoadNet } from './roads.ts';
+import { isYes, carriagewaysNear, pierClear, portalFrame, PIERS, noPiers, type OsmWay, type RoadNet } from './roads.ts';
 import type { Occupancy } from './buildings.ts';
 
 const GREEN = new Set(['park', 'garden', 'golf_course', 'common', 'playground', 'pitch', 'recreation_ground', 'grass', 'grassland', 'scrub', 'wood', 'farmland', 'meadow', 'village_green', 'heath']);
@@ -546,7 +546,7 @@ function emitRailPiers(world: TileWorld, net: RoadNet, t: Track, deck: typeof ME
   for (let d = 10; d < len - 4; d += PIER_EVERY) {
     const mid = at(pts, cum, d).p;
     if (mid[0] < world.originX - 300 || mid[1] < world.originZ - 600 || mid[0] > world.originX + world.size * world.nx + 300 || mid[1] > world.originZ + world.size * (world.nz + 1) + 300) continue;
-    if (valAt(d) < PIER_MIN) { last = -Infinity; continue; }
+    if (valAt(d) < PIER_MIN || noPiers.at?.(mid)) { last = -Infinity; continue; }
     let placed = false;
     for (const k of [0, 3, -3, 6, -6, 9, -9, 12, -12]) {
       const dd = d + k;

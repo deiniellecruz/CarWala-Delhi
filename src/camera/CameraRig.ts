@@ -61,6 +61,8 @@ export class CameraRig {
   private yV = 0;
   /** Chase cameras look backwards while held. */
   lookBack = false;
+  /** No camera goes below this height: the water's surface and a little more (set by Wading). */
+  floor = -99;
   /** Extra FOV kick (nitro). */
   fovBoost = 0;
   /** Camera shake amplitude (impacts), decays by itself. */
@@ -269,6 +271,7 @@ export class CameraRig {
       cam.position.z += (Math.random() - 0.5) * k;
       this.shake *= Math.exp(-dt * 7);
     }
+    if (cam.position.y < this.floor) cam.position.y = this.floor;
 
     // Widen the field of view with speed for a sense of pace.
     if (seat) {

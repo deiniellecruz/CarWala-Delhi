@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SimBridge } from '../../sim/SimBridge';
+import { edgeRuns, wallByRiver } from '../yamuna';
 
 /**
  * The edge of the map: a Shahjahanabad-style city wall of red sandstone just
@@ -44,7 +45,15 @@ export class Boundary {
     const rects = typeof rectsOrBounds[0] === 'number' ? [rectsOrBounds as Rect] : (rectsOrBounds as Rect[]);
     // Wall centre lines: the outline of the rectangles grown by OUT + THICK / 2 (inner face OUT
     // metres outside the bounds).
-    const sides = outline(rects.map(([x0, z0, x1, z1]) => [x0 - OUT - THICK / 2, z0 - OUT - THICK / 2, x1 + OUT + THICK / 2, z1 + OUT + THICK / 2]));
+    const sides = outline(rects.map(([x0, z0, x1, z1]) => [x0 - OUT - THICK / 2, z0 - OUT - THICK / 2, x1 + OUT + THICK / 2, z1 + OUT + THICK / 2])).flatMap((s) => {
+      const left = wallByRiver(s.a, s.b);
+      return left ? [{ ...s, a: left[0], b: left[1] }] : [];
+    });
+    // Along the Yamuna there is no wall: its far bank's wooded embankment and the booms across it are solid instead.
+    for (const [a, b] of rects.length > 1 ? edgeRuns() : []) {
+      const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz), yaw = Math.atan2(dx, dz), T = 2.5;
+      this.boxes.push({ half: [T, 30, L / 2 + 1], pos: [(a[0] + b[0]) / 2 + (dz / L) * T, 25, (a[1] + b[1]) / 2 - (dx / L) * T], quat: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)] });
+    }
     const { stone, dark, trim, marble, lamp: lampMat } = wallMaterials(hooks);
     this.lampMat = lampMat;
     const corners = new Set<string>();
@@ -254,10 +263,10 @@ export class Boundary {
       const off = OUT - 0.75;
       if (s.stand) {
         // On its own two posts beside a road, half the size.
-        const K = 0.62, tx = s.n[1], tz = -s.n[0], Y = 3.2;
+        const K = 0.62, tx = s.n[1], tz = -s.n[0], Y = (s.y ?? 0) + 3.2;
         faces.push(plane.scale(K, K, K).rotateY(yaw).translate(s.at[0], Y, s.at[1]));
         backs.push(new THREE.BoxGeometry(W * K + 0.15, H * K + 0.15, 0.1).rotateY(yaw).translate(s.at[0] - s.n[0] * 0.07, Y, s.at[1] - s.n[1] * 0.07));
-        for (const side of [-1, 1]) backs.push(new THREE.BoxGeometry(0.12, Y, 0.12).rotateY(yaw).translate(s.at[0] - s.n[0] * 0.18 + tx * side * 1.7, Y / 2, s.at[1] - s.n[1] * 0.18 + tz * side * 1.7));
+        for (const side of [-1, 1]) backs.push(new THREE.BoxGeometry(0.12, 3.2, 0.12).rotateY(yaw).translate(s.at[0] - s.n[0] * 0.18 + tx * side * 1.7, Y - 1.6, s.at[1] - s.n[1] * 0.18 + tz * side * 1.7));
         continue;
       }
       if (s.bar) {
@@ -294,7 +303,7 @@ export interface WallSign {
   arrow: -1 | 0 | 1;
   /** Small lines under it. */
   lines: string[];
-  /** Height of the board's middle on the wall (4.3 m if not said). */
+  /** Height of the board's middle on the wall (4.3 m if not said); of the ground under one on posts (0). */
   y?: number;
   /** On posts beside a road instead of on the wall. */
   stand?: boolean;

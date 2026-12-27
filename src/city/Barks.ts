@@ -86,6 +86,14 @@ const GAALI: Partial<Record<BarkEvent, string[]>> = {
 
 /** Each line in Devanagari, so Hindi text-to-speech pronounces it as Hindi rather than reading the Roman spelling. */
 export const HINDI: Record<string, string> = {
+  'Utha le isko! Jaldi!': 'उठा ले इसको! जल्दी!',
+  'Seth ji, thoda ghoom ke aate hain!': 'सेठ जी, थोड़ा घूम के आते हैं!',
+  'Chhodo mujhe! Jaante nahi main kaun hoon!': 'छोड़ो मुझे! जानते नहीं मैं कौन हूँ!',
+  'Meri EMI kaun bharega!': 'मेरी ई एम आई कौन भरेगा!',
+  'Bhai, seat belt toh laga do!': 'भाई, सीट बेल्ट तो लगा दो!',
+  'AC bhi nahi hai isme? Kidnapping ka standard gir gaya!': 'ए सी भी नहीं है इसमें? किडनैपिंग का स्टैंडर्ड गिर गया!',
+  'Dheere chala, chakkar aa raha hai!': 'धीरे चला, चक्कर आ रहा है!',
+  'GST bill milega iska?': 'जी एस टी बिल मिलेगा इसका?',
   'Arre bhai! Dekh ke chala!': 'अरे भाई! देख के चला!',
   'Oye! Gaadi hai ya tank?': 'ओए! गाड़ी है या टैंक?',
   'Insurance hai na tere paas?': 'इंश्योरेंस है ना तेरे पास?',
@@ -469,6 +477,8 @@ const CHARACTERS: Record<string, Character[]> = {
   car: [{ name: 'Driver', voice: m(108, 1.0, 0.15) }, { name: 'Madam ji', voice: fem(205, 1.05) }],
   taxi: [{ name: 'Taxi driver', voice: m(115, 1.1, 0.25) }],
   hatch: [{ name: 'Driver', voice: m(118, 1.05, 0.1) }, { name: 'Madam ji', voice: fem(215, 1.1) }],
+  omni: [{ name: 'Goonda', voice: m(104, 1.15, 0.4) }],
+  seth: [{ name: 'Builder ji', voice: m(118, 1.12, 0.2) }],
   suv: [{ name: 'Bhaiya ji', voice: m(96, 0.95, 0.3) }],
   mpv: [{ name: 'Cab driver', voice: m(112, 1.05, 0.2) }, { name: 'Family uncle', voice: m(100, 0.95, 0.25) }],
   van: [{ name: 'Van wala', voice: m(124, 1.15, 0.3) }, { name: 'School van uncle', voice: m(102, 1.0, 0.25) }],
@@ -614,6 +624,21 @@ export class Barks {
     }
     if (this.online && this.speakOnline(line, who, x, z)) return;
     this.speakLocal(line, who, x, z);
+  }
+
+  /** Says one particular line. */
+  line(line: string, speaker: string) {
+    const who = (CHARACTERS[speaker] ?? CHARACTERS.ped)[0];
+    this.cooldown = 2.6;
+    if (this.subtitles) {
+      this.el.innerHTML = `<b>${who.name}:</b> ${line}`;
+      this.el.classList.add('show');
+      this.hideTimer = 3.2;
+    }
+    if (this.volume <= 0) return;
+    const id = VOICE_CLIPS[line];
+    if (id && this.clipPlayer) void this.speakClip(id, line, who);
+    else if (!this.online || !this.speakOnline(line, who)) this.speakLocal(line, who);
   }
 
   /** The recorded clip in the speaker's voice; falls back to online/Indian browser speech if it won't load. */

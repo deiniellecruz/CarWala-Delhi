@@ -572,6 +572,44 @@ function rockTexture() {
   });
 }
 
+/** A clump of tall grass, ~1.1 m across: bent blades `h` m long, and stalks with feathery white heads. */
+function grassClump(blades: number, h: number, plumes: number) {
+  const rnd = rng(blades * 31 + 7), pos: number[] = [], nor: number[] = [], col: number[] = [];
+  const v = (x: number, y: number, z: number, c: number, warm = 0) => {
+    pos.push(x, y, z);
+    // (Lit as a soft mass from above, not blade by blade.)
+    nor.push(x * 0.5, 0.85, z * 0.5);
+    col.push(c + warm, c, c - warm);
+  };
+  /** From (x, z) leaning out by `lean` towards `a`: two joints and a tip. */
+  const blade = (x: number, z: number, a: number, len: number, lean: number, w: number, c: number) => {
+    const dx = Math.cos(a), dz = Math.sin(a), sx = -dz * w, sz = dx * w, my = len * 0.6, mx = lean * 0.35;
+    const m = [x + dx * mx, z + dz * mx], t = [x + dx * lean, z + dz * lean];
+    v(x - sx, 0, z - sz, c * 0.45); v(x + sx, 0, z + sz, c * 0.45); v(m[0] + sx, my, m[1] + sz, c);
+    v(x - sx, 0, z - sz, c * 0.45); v(m[0] + sx, my, m[1] + sz, c); v(m[0] - sx, my, m[1] - sz, c);
+    v(m[0] - sx, my, m[1] - sz, c); v(m[0] + sx, my, m[1] + sz, c); v(t[0], len, t[1], c * 1.15);
+    return t;
+  };
+  for (let i = 0; i < blades; i++) {
+    const a = rnd() * 6.283, r = Math.sqrt(rnd()) * 0.42;
+    blade(Math.cos(a) * r, Math.sin(a) * r, a + (rnd() - 0.5) * 1.6, h * (0.62 + rnd() * 0.45), 0.2 + rnd() * 0.55, 0.015 + rnd() * 0.013, 0.75 + rnd() * 0.4);
+  }
+  for (let i = 0; i < plumes; i++) {
+    const a = rnd() * 6.283, r = Math.sqrt(rnd()) * 0.3, len = 1.55 + rnd() * 0.45, b = a + (rnd() - 0.5) * 1.2, t = blade(Math.cos(a) * r, Math.sin(a) * r, b, len, 0.2 + rnd() * 0.25, 0.014, 0.9);
+    const w = 0.035 + rnd() * 0.02, L = 0.42 + rnd() * 0.18, ox = Math.cos(b) * 0.16, oz = Math.sin(b) * 0.16;
+    for (const q of [0, 1.571]) {
+      const sx = Math.cos(b + q) * w, sz = Math.sin(b + q) * w, y0 = len - 0.12, ym = len + L * 0.4;
+      v(t[0], y0, t[1], 1.3, -0.12); v(t[0] + ox * 0.4 + sx, ym, t[1] + oz * 0.4 + sz, 1.6, -0.16); v(t[0] + ox * 0.4 - sx, ym, t[1] + oz * 0.4 - sz, 1.6, -0.16);
+      v(t[0] + ox * 0.4 - sx, ym, t[1] + oz * 0.4 - sz, 1.6, -0.16); v(t[0] + ox * 0.4 + sx, ym, t[1] + oz * 0.4 + sz, 1.6, -0.16); v(t[0] + ox, len + L, t[1] + oz, 1.7, -0.2);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+
 export function createPropKit(mats: THREE.Material[]): PropKit {
   const tank = new THREE.MeshStandardMaterial({ roughness: 0.55 });
   const barkMap = barkTexture();
@@ -597,6 +635,8 @@ export function createPropKit(mats: THREE.Material[]): PropKit {
   const street = new THREE.MeshStandardMaterial({ map: streetAtlas(), roughness: 0.7, side: THREE.DoubleSide });
   // Signal lenses glow by day as well (unlit), whichever the instance tint picks.
   const lenses = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+
+  const blades = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
 
   const kinds: PropPart[][] = [
     // 0 tank: unit cylinder, base at y = 0.
@@ -643,6 +683,9 @@ export function createPropKit(mats: THREE.Material[]): PropKit {
     [{ geo: guardGeo(), mat: new THREE.MeshStandardMaterial({ map: guardTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.4 }), tinted: true, shadow: false, cut: 90 }],
     // 14 rock
     [{ geo: rockGeo(), mat: new THREE.MeshStandardMaterial({ map: rockTexture(), roughness: 0.95, flatShading: true }), tinted: true, shadow: false, cut: 140 }],
+    // 15 reeds, 16 kans grass in flower
+    [{ geo: grassClump(26, 1.75, 0), mat: blades, tinted: true, shadow: false, cut: 150 }],
+    [{ geo: grassClump(24, 1.5, 7), mat: blades, tinted: true, shadow: false, cut: 170 }],
   ];
   return { kinds, lamps: [head], pools };
 }

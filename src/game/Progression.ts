@@ -2,7 +2,8 @@ import { beamMaterial, beamNight } from '../render/beam';
 import * as THREE from 'three/webgpu';
 import type { Game } from './Game';
 import { S } from '../sim/SimBridge';
-import { buildEvents, EVENT_LABELS, gangBonus, RACEABLE, type EventDef } from './events';
+import { Kidnap } from './Kidnap';
+import { buildEvents, EVENT_LABELS, gangBonus, RACEABLE, TIMED, type EventDef } from './events';
 import type { Blip } from '../ui/Minimap';
 import { VisualCar } from '../net/VisualCar';
 import { RaceBots, RacePath, Tracker, BOT_LEVELS, PLACE_PAY, gridSlots, rivalCount, startHeading, type BotLevel, type PathPose } from './RaceBots';
@@ -38,6 +39,8 @@ interface Coin {
 
 type RunState = 'idle' | 'countdown' | 'running' | 'done';
 
+/** For each time an Omni job's Fortuner is shaken off (₹). */
+const SHAKE_PAY = 250;
 /** Seconds a reset to the road costs in an event. */
 const RESET_COST = 3;
 /** Seconds between the line and the results card. */
@@ -110,6 +113,8 @@ export class Progression {
   /** Rivals in the current race (null: against the clock or online). */
   bots: RaceBots | null = null;
   botLevel: BotLevel | null = null;
+  /** The Omni job under way. */
+  job: Kidnap | null = null;
   /** The route on the ground and where you are on it (null: a rush, whose stops go in any order). */
   private path: RacePath | null = null;
   private tracker: Tracker | null = null;
@@ -429,6 +434,8 @@ export class Progression {
     const g = this.game;
     const id = ++this.runId;
     this.clearBots();
+    this.endJob();
+    if (e.kind === 'kidnap') this.job = new Kidnap(g, e);
     this.resultEl.classList.add('hidden');
     // Started from the Events tab while parked on a start: drop the roadside prompt.
     this.hidePrompt();
@@ -532,6 +539,12 @@ export class Progression {
     this.boardEl.classList.add('hidden');
   }
 
+  /** The gang's van goes back; the player has his own car again. */
+  private endJob() {
+    this.job?.end();
+    this.job = null;
+  }
+
   /** Aligns the countdown with an online race's start time. */
   syncCountdown(seconds: number) {
     if (this.state === 'countdown') this.countdown = Math.max(0.6, seconds + 0.5);
@@ -597,6 +610,7 @@ export class Progression {
     this.active = null;
     this.feel.end();
     this.clearBots();
+    this.endJob();
   }
 
   /** A button on the results card. */
@@ -613,7 +627,7 @@ export class Progression {
     const p = this.game.car.position, wins = level ? botWins() : null, best = this.game.save.data.best;
     let near: EventDef | null = null, nd = Infinity, any: EventDef | null = null, ad = Infinity;
     for (const x of this.events) {
-      if (x === e || (level && !RACEABLE[x.kind])) continue;
+      if (x === e || (level && !RACEABLE[x.kind]) || (e.kind === 'kidnap') !== (x.kind === 'kidnap')) continue;
       const d = Math.hypot(x.start.x - p.x, x.start.z - p.z);
       if (d < ad) {
         ad = d;
@@ -682,6 +696,7 @@ export class Progression {
     this.runId++;
     this.clearGhost();
     this.clearBots();
+    this.endJob();
     this.active = null;
     this.state = 'idle';
     this.feel.end();
@@ -888,11 +903,11 @@ export class Progression {
     }
     const total = e.kind === 'rush' ? e.checkpoints.length : e.checkpoints.length * e.laps;
     const passed = e.kind === 'rush' ? this.done.size : this.lap * e.checkpoints.length + this.cp;
-    const limit = e.kind === 'rush' || e.kind === 'delivery' ? e.medals[2] : 0;
+    const limit = TIMED[e.kind] ? e.medals[2] : 0;
     const remain = limit ? Math.max(0, limit - this.t) : 0;
     this.setHtml(this.hudEl,
       `<div class="eh-name">${e.name}</div><div class="eh-time"></div>` +
-      `<div class="eh-meta">${e.kind === 'delivery' ? 'Deliver the parcel' : `Checkpoint ${passed}/${total}`}` +
+      `<div class="eh-meta">${this.job ? this.job.brief : e.kind === 'delivery' ? 'Deliver the parcel' : `Checkpoint ${passed}/${total}`}` +
       `${e.laps > 1 ? ` · Lap ${Math.min(e.laps, this.lap + 1)}/${e.laps}` : ''}${this.bots ? '' : ` · gold ${fmt(e.medals[0])}`}</div>`);
     this.hudEl.children[1].textContent = limit ? fmt(remain) : fmt(this.t);
     if (limit && remain <= 0) {
@@ -901,6 +916,8 @@ export class Progression {
     }
     // Pulse the gate.
     const pulse = 1 + Math.sin(this.t * 6) * 0.04;
+    // (Out of the picture while he is being bundled in.)
+    if (this.job) this.gate.visible = this.job.stage !== 'stop' && this.job.stage !== 'grab';
     this.gate.scale.set(pulse * this.gateW, pulse, pulse);
 
     // A rush's stops count in any order: whichever one you drive into, not just the one the GPS picked.
@@ -909,6 +926,21 @@ export class Progression {
       if (hit >= 0) this.cp = hit;
     }
     const c = e.checkpoints[this.cp];
+    if (this.job) {
+      // An Omni job goes by what happens at the kerb, not by lines across the road.
+      const r = this.job.update(dt);
+      if (r === 'in') {
+        this.cp = 1;
+        this.splits.push(Math.round(this.t * 100) / 100);
+        this.feel.show('Got him!', 'Now to the adda', 'gold', true);
+        this.routeToNext();
+        this.refreshBlips();
+      } else if (r === 'shaken') {
+        this.feel.show('Lost them', `<b>+₹${SHAKE_PAY}</b>`, 'up', true);
+        this.bonus('Fortuner shaken off', SHAKE_PAY, false);
+      } else if (r) this.finish(r === 'done');
+      return;
+    }
     // Past it anywhere across the road counts, not only through the ring; the finish is the line itself.
     const T = this.tracker, k = this.lap * e.checkpoints.length + this.cp, at = this.path?.cpS[k] ?? Infinity;
     if (c && ((Math.hypot(c.x - p.x, c.z - p.z) < 9 && (!T || k + 1 < total)) || (T && T.miss < 14 && T.at >= at && T.at < at + 40))) {
@@ -952,10 +984,10 @@ export class Progression {
     if (ok) {
       medal = this.t <= e.medals[0] ? 0 : this.t <= e.medals[1] ? 1 : this.t <= e.medals[2] ? 2 : 3;
       pay = medal < 3 ? e.reward[medal] : Math.round(e.reward[2] * 0.3);
-      if (e.kind === 'delivery') {
+      if (e.kind === 'delivery' || e.kind === 'kidnap') {
         // Damage on the way comes out of the fee.
-        const cut = Math.round(pay * Math.min(0.8, this.hurt * 2.5));
-        if (cut > 0) extra = `<div class="er-line">Parcel damage −₹${cut.toLocaleString('en-IN')}</div>`;
+        const cut = Math.round(pay * Math.min(0.8, this.hurt * (this.job ? 1 : 2.5)));
+        if (cut > 0) extra = `<div class="er-line">${this.job ? 'Builder ji got bruised' : 'Parcel damage'} −₹${cut.toLocaleString('en-IN')}</div>`;
         pay -= cut;
       }
       const prev = d.best[e.id];
@@ -986,7 +1018,7 @@ export class Progression {
       ? `<div class="er-medal">${names[medal]}</div><div class="er-name">${e.name}</div><div class="er-time">${fmt(this.t)}</div>${extra}` +
         `${rows ? `<ul class="er-earned"><li><span>Prize</span><b>+₹${pay.toLocaleString('en-IN')}</b></li>${rows}</ul>` : ''}` +
         `<div class="er-pay">+₹${total.toLocaleString('en-IN')}</div>${this.cardButtons(e, medal < 3)}`
-      : `<div class="er-medal">Time up</div><div class="er-name">${e.name}</div>${this.cardButtons(e, false)}`;
+      : `<div class="er-medal">${this.job?.why || 'Time up'}</div><div class="er-name">${e.name}</div>${this.cardButtons(e, false)}`;
     this.reveal(ok);
     g.city.chime(ok ? 'medal' : 'fail');
     g.save.touch();

@@ -1692,6 +1692,9 @@ export const openDeck: { at: ((q: V3) => boolean) | null } = { at: null };
 export const parapetGaps = { m: 0 };
 
 /** Every pier the build placed (flyovers here, railways in areas.ts), for the checks (data/debug). */
+/** Where decks stand on something of their own: no pier of the usual kind there (the old iron bridge, river.ts). */
+export const noPiers: { at: ((p: P) => boolean) | null } = { at: null };
+
 export const PIERS: { x: number; z: number; yaw: number; hx: number; hz: number; top: number; kind: string }[] = [];
 /** Piers moved off a lane under them, and ones dropped because no spot near was clear. */
 export const pierStats = { moved: 0, frames: 0, dropped: 0 };
@@ -1754,6 +1757,7 @@ function emitPillars(world: TileWorld, net: RoadNet, e: Edge, d0: number, d1: nu
       const { p, dir } = at(e.pts, e.cum, dd);
       const y = elevAt(e, dd);
       if (y < 3) continue;
+      if (noPiers.at?.(p)) break;
       const yaw = Math.atan2(dir[0], dir[1]);
       if (pierClear(net, p, yaw, hx, 0.8, y - 1.0)) {
         spot = { p, yaw, y, hx };
@@ -1761,6 +1765,7 @@ function emitPillars(world: TileWorld, net: RoadNet, e: Edge, d0: number, d1: nu
         break;
       }
     }
+    if (!spot && noPiers.at?.(at(e.pts, e.cum, d).p)) continue;
     if (!spot) {
       // Over a wide road: a portal frame either side of it.
       let framed = false;

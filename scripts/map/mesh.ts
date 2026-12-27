@@ -34,8 +34,9 @@ export const MAT = {
   dirt: 22, //       kachcha (unpaved) track with tyre ruts: u 0..1 across the track, v = metres / 4
   carving: 23, //    the monuments' trim sheet: u repeats along a band, v picks it (src/world/delhi/monumentBands.ts)
   oldstone: 24, //   weathered rubble and plaster of the old tombs and gates, takes a tint, uv = metres / 4
+  earth: 25, //      bare soil, sand and mud, takes a tint, uv = metres / 4.5
 } as const;
-export const MAT_COUNT = 25;
+export const MAT_COUNT = 26;
 
 /**
  * Materials whose meshes carry per-vertex normals (curved landmark parts).
@@ -61,6 +62,9 @@ export const PROP = {
   guard: 13,
   /** Rock / boulder (tinted), ~1 m at scale 1. */
   rock: 14,
+  /** Reeds in the shallows (tinted), ~1.7 m at scale 1, and kans grass with its white plumes, ~2.2 m. */
+  reed: 15,
+  kans: 16,
 } as const;
 
 /** Must match `enum Surface` in crates/carwala-sim/src/tire.rs. */
@@ -242,6 +246,8 @@ export class TileWorld {
    * (ix = nx) edges: at a seam, pieces anchored just across the line can still reach back over it.
    */
   extraRows: [number, number, number, number] = [0, 0, 0, 0];
+  /** Single tiles outside all that to write as well, 'ix_iz' (the iron bridge past the northern edge). */
+  extraTiles = new Set<string>();
 
   /** Cuts a tile's geometry at the seam lines and recomputes its bounds. */
   private clipTile(t: Tile) {
@@ -498,7 +504,7 @@ export class TileWorld {
     const entries = [];
     for (const t of this.tiles.values()) {
       const [es, en, ee, ew] = this.extraRows;
-      if (t.ix < -ee || t.iz < -es || t.ix >= this.nx + ew || t.iz >= this.nz + en) continue;
+      if ((t.ix < -ee || t.iz < -es || t.ix >= this.nx + ew || t.iz >= this.nz + en) && !this.extraTiles.has(`${t.ix}_${t.iz}`)) continue;
       if (this.clip.length) this.clipTile(t);
       if (!t.meshes.size && !t.colliders.size && !t.props.size) continue;
       const file = `${prefix}_${t.ix}_${t.iz}.bin`;

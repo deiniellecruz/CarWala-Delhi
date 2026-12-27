@@ -55,6 +55,7 @@
 .ev-tag.k-timetrial { background: #7fe0ff; }
 .ev-tag.k-rush { background: #b28dff; }
 .ev-tag.k-delivery { background: #7ff0a0; }
+.ev-tag.k-kidnap { background: #f4f4f0; }
 .ev-card .ev-tag { position: absolute; top: 8px; left: 8px; }
 .ev-laps { position: absolute; top: 8px; right: 8px; padding: 3px 7px; font: 800 11px/1 var(--ui-font); color: #fff; background: rgba(0, 0, 0, 0.65); }
 .ev-badges { position: absolute; top: 34px; left: 8px; display: flex; gap: 5px; align-items: center; }
@@ -111,6 +112,8 @@
 .ev-preview .scale text { fill: rgba(255, 255, 255, 0.7); font: 700 9px var(--ui-font); text-anchor: middle; }
 /* The picked card's route draws itself in. */
 .ev-card.sel .route, .ev-detail .route { stroke-dasharray: 100; animation: ev-draw 900ms var(--ui-ease) both; }
+/* (Not again each time a filter is clicked.) */
+.ev-layout.still .route { animation: none; stroke-dasharray: none; }
 @keyframes ev-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
 
 /* ---- Detail pane ---- */

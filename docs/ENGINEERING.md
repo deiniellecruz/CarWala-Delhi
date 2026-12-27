@@ -742,6 +742,13 @@ With a full battery (faster chips): 16.2 to 16.5 s before, 12.4 to 14.0 s after.
 - Wear and patches used to be baked into a picture that repeats every 8 m, and the runway had no picture at all. That was the "plastic".
 - After changing the map scripts: `node scripts/map/build-map.ts airport`, the same with `highway`, then `node scripts/map/merge.ts`.
 
+### The Yamuna
+
+- **Banks:** `src/world/yamuna.ts` holds the two bank lines, the floating booms and the edge of the world; the map scripts and the game both read it. OSM has only the centre line here, so the width is made up.
+- **Extra ways:** `scripts/map/yamuna-extract.ts` writes `data/osm/yamuna.json` from the OSM files already in `data/osm`, plus the bank road, the tracks down to the water and the Geeta Colony bridge decks. `scripts/map/river.ts` builds the banks, ghats, Loha Pul and the far bank.
+- **Water:** the outline is an area of kind `water` in `maps/delhi/world.json`, and `rivers` has the centre line, listed downstream. `Wading.rivers()` draws any water whose average corner lies outside every map part, so `outlineOf` keeps it outside and `merge.ts` stops if it is not.
+- After changing it: `node scripts/map/yamuna-extract.ts`, `build-map.ts yamuna`, `build-map.ts starter`, `merge.ts`, then `search-index.ts`.
+
 ### What people do with each other (26 Dec 2026)
 
 - `city/social.ts` runs 13 kinds of scene (chat, meeting, haggling, waiting for the bus, photo, selfie, sitting, hailing an auto, stall, cart, police, gathering, helping up)
@@ -752,3 +759,24 @@ With a full battery (faster chips): 16.2 to 16.5 s before, 12.4 to 14.0 s after.
 
 WebGPU, Ultra, 1280 x 720, on the charger, two runs each in turn, driving off from Chandni Chowk, Connaught Place, Terminal 3 and Hauz Khas:
 51.4 and 51.7 fps before, 58.4 and 57.3 after (the last one with the picture at 80 %).
+
+### Omni jobs and quieter popups (26 Dec 2026)
+
+- Event kind `kidnap`, five of them, made by `scripts/city-events.ts` like the other city events (two stops: where the builder stands, and the hideout). `game/Kidnap.ts` runs
+  the job for `Progression`: drive, stop by him, the goons drag him to whichever side door is nearer, run, stop at the hideout. Lost by time, a wrecked van or running him over.
+- The player drives a lent white Omni. His own car, and his own Omni as it was, wait in `SaveData.loan`; `returnLoan` gives them back at the end, on quitting, and when
+  a save is loaded that was closed in the middle of a job.
+- `city/Gangs.ts` plays the parts: a `cast` group does only what the scene tells it, `minders` stand by him, `hunt` sends the Fortuner. While `job` is on no other gang turns up.
+- Popups are rebuilt on every click; the rebuilt panel has the class `still`, so its entrance doesn't play again (that was the flicker). Street previews
+  on the Events cards below the fold are drawn when they come near. A click on an Events tab went from about 420 ms to 70 ms (battery, headless).
+
+### Deeper, flowing water (27 Dec 2026)
+
+- `env/WaterMap.ts` gives a bed that falls away from the bank and a current at each point (rivers run along `world.json`'s `rivers`). `game/wade.ts` floats the car on
+  four corners with a limit for each vehicle, so that the windows stay out of the water; the current pushes it, the wheels paddle, brakes are weak for a few seconds after.
+  `env/Flotsam.ts`: flowers and leaves going downstream. `scripts/water-check.ts` drives all 22 vehicles out of a flowing river, forwards and backwards.
+- `Post.setQuality` prepares every still object afresh for 120 frames: until the new shadow map was there they went on with the deleted one (WebGPU errors after a
+  change of quality in the game). Lakes on Low were solid black: a line in `Post.ts`.
+- Against 292bd07 (Ultra, 1280 x 720, charger, two runs each, noisy): Chandni Chowk 28 fps before and 31 after, Connaught Place 35 and 38, Terminal 3 32 and 34. Ring Road by the
+  river 42 and 28 driving, 47 and 40 standing: it used to look out on nothing, now it draws what any street does.
+- The gang race check with its usual seed fails (a gang car stands 15 s behind a bus wedged in a lane; 12 allowed). Over 25 seeds: 4 failures, 2 before.

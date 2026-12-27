@@ -40,6 +40,8 @@ export interface SaveData {
   coins: number;
   current: string;
   owned: Record<string, OwnedCar>;
+  /** During an Omni job: the player's car, and his own Omni if he has one, while the gang's stands in for it. */
+  loan?: { car: string; van: OwnedCar | null };
   /** Collected coin pickups by id (respawn daily in game time). */
   collected: Record<string, number>;
   /** Best times per event id, seconds. */
@@ -178,6 +180,16 @@ export class SaveStore {
 }
 
 /** Fills in anything missing from older or hand-edited saves. */
+/** Gives back the car (and the Omni as it was) lent for an Omni job. */
+export function returnLoan(d: SaveData) {
+  const l = d.loan;
+  if (!l) return;
+  if (l.van) d.owned.dabba = l.van;
+  else delete d.owned.dabba;
+  if (d.owned[l.car]) d.current = l.car;
+  delete d.loan;
+}
+
 function migrate(v: Partial<SaveData>): SaveData {
   const d = newSave();
   const out: SaveData = { ...d, ...v, settings: { ...d.settings, ...(v.settings ?? {}) }, stats: { ...d.stats, ...(v.stats ?? {}) } } as SaveData;
@@ -191,6 +203,8 @@ function migrate(v: Partial<SaveData>): SaveData {
   // Anyone who has driven a kilometre knows the pedals.
   if (out.stats.distance > 1000) out.coached = true;
   out.owned = out.owned && typeof out.owned === 'object' ? out.owned : {};
+  // (The game was closed in the middle of an Omni job.)
+  returnLoan(out);
   if (UNLOCK_ALL_CARS) for (const c of CARS) out.owned[c.id] ??= newOwned(c.id);
   for (const [id, o] of Object.entries(out.owned)) {
     const def = carById(id);

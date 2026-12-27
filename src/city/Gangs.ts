@@ -70,13 +70,18 @@ const leaning = (s: Suv) => s.on && s.lean > 0.02;
 type Kind = 'posh' | 'street';
 type Ped = Game['crowd']['peds'][number];
 type Agent = Game['traffic']['agents'][number];
-type Mode = 'roam' | 'loiter' | 'warn' | 'attack' | 'calm' | 'flee';
+/** cast: players in an Omni job's scene (game/Kidnap.ts), who go where it sends them. */
+type Mode = 'roam' | 'loiter' | 'warn' | 'attack' | 'calm' | 'flee' | 'cast';
 /** 0 pistol, 1 lathi, 2 knife, 3 katta (country pistol). */
 type Weapon = 0 | 1 | 2 | 3;
 const isGun = (w: Weapon) => w === 0 || w === 3;
 
-interface Man extends GunTarget {
+export interface Man extends GunTarget {
   g: Group;
+  /** In a scene: where to go and how fast, which way to face when there; being dragged off, or doing the dragging. */
+  go?: { x: number; z: number; v: number } | null;
+  face?: number;
+  held2?: 'dragged' | 'drags';
   boss: boolean;
   weapon: Weapon;
   /** Place in the formation (left, ahead; m). */
@@ -526,6 +531,7 @@ export class Gangs implements HitTaker {
   /** No trouble in events, or on the start line. */
   private get quiet() {
     const g = this.game;
+    if (this.job) return false;
     // (A race's rivals; the airport's planes are always there.)
     return g.holdCar || g.hitTakers.some((h) => h !== this && 'bots' in h) || g.minimap.checkpoints.length > 0;
   }
@@ -637,6 +643,69 @@ export class Gangs implements HitTaker {
     m.h = 1.78 * m.size;
     this.game.weapons?.targets.add(m);
     return m;
+  }
+
+  /** An Omni job is on: the man's own people come after the van, and no other gang turns up. */
+  job = false;
+
+  /** Men for a scene, standing at (x, z): they do as they're told (Man.go, Man.face). */
+  cast(kind: Kind, n: number, x: number, z: number, yaw: number): Man[] {
+    const near = this.graph.nearest(x, z, 60);
+    if (!near) return [];
+    const g: Group = {
+      kind, men: [], mode: 'cast', t: 0, edge: near.edge, s: near.s, dir: 1, lat: 0, avoid: 0, avoidT: 0,
+      after: 0, ped: null, rival: null, provoked: false, linger: 0, horns: 0, hornT: 0, clear: 0, cool: 0, bully: 99, rolled: true, shout: 0, backup: false,
+    };
+    const y = this.graph.sample(near.edge, near.s, this.s0).y + 0.03;
+    for (let i = 0; i < n; i++) {
+      const m = this.man(g, i, x, y, z, yaw);
+      m.weapon = 2; // (nothing shows until it is drawn, and it never is)
+      g.men.push(m);
+    }
+    this.groups.push(g);
+    return g.men;
+  }
+
+  /** Takes someone out of a scene (into the van). */
+  uncast(m: Man) {
+    const i = m.g.men.indexOf(m);
+    if (i >= 0) m.g.men.splice(i, 1);
+    this.game.weapons?.targets.delete(m);
+  }
+
+  /** His minders, standing by him. */
+  minders(x: number, z: number, n: number) {
+    const e = this.graph.nearest(x, z, 40, this.walkOk);
+    if (!e) return null;
+    const g = this.spawnGroup('posh', e.edge, e.s, n, -e.lat);
+    if (g) {
+      g.mode = 'loiter';
+      g.t = 1e6;
+      g.rolled = true;
+      g.cool = 1e6; // (they take no notice of the van until it's too late)
+    }
+    return g;
+  }
+
+  /** The man is in the van: his minders draw, everyone near by scatters. */
+  alarm(g: ReturnType<Gangs['minders']>, x: number, z: number) {
+    this.scare(x, z, 22);
+    if (g && this.groups.includes(g)) this.provoke(g, 0.7);
+  }
+
+  /** Sends the black Fortuner after the player, `dist` m behind; false if there is no road for it just now. */
+  hunt(dist: number) {
+    this.readPlayer();
+    const s = this.suvs.find((q) => q.on && q.mode !== 'dead' && q.mode !== 'leave') ?? this.spawnSuv(true, dist);
+    if (!s) return false;
+    s.rolled = true;
+    s.mode = 'chase';
+    s.t = 60;
+    return true;
+  }
+  /** It is on the player's tail. */
+  get hunting() {
+    return this.suvs.some((s) => s.on && (s.mode === 'chase' || s.mode === 'tail'));
   }
 
   /** Dev and tests: a group `dist` m ahead of the player (`ang` rad to the left), or a car behind him. */
@@ -771,12 +840,12 @@ export class Gangs implements HitTaker {
       const night = this.game.env.night > 0.4;
       const most = density <= 0.05 ? 0 : night || density > 1.2 ? 3 : 2;
       this.nextGroup = 3;
-      if (!quiet && this.groups.length < most && this.trySpawnGroup()) this.nextGroup = 16 + Math.random() * 18;
+      if (!quiet && !this.job && this.groups.length < most && this.trySpawnGroup()) this.nextGroup = 16 + Math.random() * 18;
     }
     this.nextSuv -= dt;
     if (this.nextSuv <= 0) {
       this.nextSuv = 5;
-      if (!quiet && density > 0.05 && this.game.settings.trafficDensity > 0.05 && !this.suvs.some((s) => s.on) && this.spawnSuv(false)) this.nextSuv = 60 + Math.random() * 60;
+      if (!quiet && !this.job && density > 0.05 && this.game.settings.trafficDensity > 0.05 && !this.suvs.some((s) => s.on) && this.spawnSuv(false)) this.nextSuv = 60 + Math.random() * 60;
     }
 
     for (let i = this.groups.length - 1; i >= 0; i--) if (!this.updateGroup(this.groups[i], dt, quiet)) this.groups.splice(i, 1);
@@ -810,7 +879,7 @@ export class Gangs implements HitTaker {
     };
     for (const g of this.groups) {
       const b = this.lead(g);
-      if (b && g.mode !== 'flee' && b.alpha > 0.5 && k < GROUPS) put(b.x, b.y + 2.05, b.z, g.after === 1);
+      if (b && g.mode !== 'flee' && g.mode !== 'cast' && b.alpha > 0.5 && k < GROUPS) put(b.x, b.y + 2.05, b.z, g.after === 1);
     }
     for (const s of this.suvs) if (s.on && s.mode !== 'dead' && k < this.marks.length) put(s.x, s.y + 2.25, s.z, s.mode === 'chase' || s.mode === 'tail');
     this.blips.length = k;
@@ -836,7 +905,7 @@ export class Gangs implements HitTaker {
       if (m.down <= 0 && !m.out) up++;
     }
     if (quiet && g.after === 1) this.calm(g);
-    if (b && g.mode !== 'flee') {
+    if (b && g.mode !== 'flee' && g.mode !== 'cast') {
       // More than half of them down: the rest have had enough.
       if (up * 2 < g.men.length && g.mode === 'attack') this.scatter(g);
       else if (g.mode === 'roam' || g.mode === 'loiter' || g.mode === 'calm') this.mindPlayer(g, b, near, dt, quiet);
@@ -1087,6 +1156,9 @@ export class Gangs implements HitTaker {
         p.idle = Math.max(p.idle, 0.5);
         p.want = Math.atan2(m.x - p.x, m.z - p.z);
       }
+    } else if (g.mode === 'cast') {
+      const left = m.go ? this.walkTo(m, m.go.x, m.go.z, m.go.v, dt) : 0;
+      if (left < 0.5 && m.face !== undefined) m.want = m.face;
     } else if (g.mode === 'flee') {
       const a = Math.atan2(dx, dz) + m.fx * 0.5;
       this.step(m, Math.sin(a) * 4.6 * dt, Math.cos(a) * 4.6 * dt);
@@ -1112,7 +1184,7 @@ export class Gangs implements HitTaker {
     }
     // Not on top of each other.
     for (const o of g.men) {
-      if (o === m || o.down > 0) continue;
+      if (o === m || o.down > 0 || m.held2) continue;
       const ex = m.x - o.x, ez = m.z - o.z, d = Math.hypot(ex, ez);
       if (d < 0.7 && d > 0.01) this.step(m, (ex / d) * (0.7 - d) * dt * 4, (ez / d) * (0.7 - d) * dt * 4);
     }
@@ -2165,6 +2237,26 @@ export class Gangs implements HitTaker {
     o[J.headP] = -0.07;
     // Feet apart, planted.
     o[J.lsL] = o[J.lsR] = 0.1 * still;
+    if (m.held2) {
+      const w = Math.sin(t * 13 + k);
+      if (m.held2 === 'dragged') {
+        // Arms held out, kicking and shouting.
+        o[J.shL] = -1.0 + 0.25 * w;
+        o[J.shR] = -1.0 - 0.25 * w;
+        o[J.asL] = o[J.asR] = 0.95;
+        o[J.elL] = -0.7 - 0.3 * w;
+        o[J.elR] = -0.7 + 0.3 * w;
+        o[J.headP] = -0.3;
+        o[J.headY] = 0.5 * Math.sin(t * 6);
+      } else {
+        // Both hands on him.
+        o[J.shL] = -1.15;
+        o[J.shR] = -1.15 + 0.06 * w;
+        o[J.elL] = o[J.elR] = -0.45;
+        o[J.asL] = o[J.asR] = -0.1;
+      }
+      return 14;
+    }
     const relax = (1 - m.drawn) * (1 - m.gait);
     if (relax > 0) {
       const mix = (i: number, v: number, w: number) => (o[i] += (v - o[i]) * w * relax);

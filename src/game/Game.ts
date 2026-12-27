@@ -650,7 +650,7 @@ export class Game {
     if (this.paused) this.sim.setInput(0, 0, 0, true);
     // On the start line (race countdown): both brakes on, the throttle only revs the engine.
     else if (this.holdCar) this.sim.setInput(Math.max(input.throttle, 0.06), 1, 0, true); // a touch of throttle keeps it in 1st, not R
-    else this.sim.setInput(input.throttle, input.brake, input.steer, input.handbrake);
+    else this.sim.setInput(input.throttle, input.brake * this.bite, input.steer, input.handbrake);
   }
 
   private cabinView = ((g: Game) => ({
@@ -682,6 +682,8 @@ export class Game {
   carYaw = 0;
   /** Standing in water, 0..1: the tyres grip as on a soaked road (set by Wading). */
   soak = 0;
+  /** How well the brakes bite: 1, less for a few seconds after a swim (set by Wading). */
+  bite = 1;
   /** Tyre marks and tyre smoke (src/render/SkidMarks.ts). */
   readonly skid = new SkidMarks();
 

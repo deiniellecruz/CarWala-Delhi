@@ -25,6 +25,9 @@ const STOP = 4;
 const SAMPLES = 12;
 const PAD_REPAIR = 15; // D-pad right (free while driving)
 
+/** Parts where one may drive a long way from any road: the airfield, the river and its fields. */
+const OPEN = new Set(['airport', 'yamuna']);
+
 const CAR_ICON =
   '<svg viewBox="0 0 48 28" aria-hidden="true"><path d="M6 19c0-3 1-5 4-6l6-6c1-1 2-1.5 4-1.5h10c2 0 3 .5 4.5 2l4.5 5.5c4 .5 5 2.5 5 6v3H6z" fill="currentColor" opacity=".9"/>' +
   '<circle cx="14" cy="22" r="4.2" fill="#15110d" stroke="currentColor" stroke-width="2"/><circle cx="35" cy="22" r="4.2" fill="#15110d" stroke="currentColor" stroke-width="2"/>' +
@@ -340,7 +343,7 @@ export class Alerts {
         const o = S.wheels + w * S.wheelStride;
         if (s[o + W.contact] > 0 && s[o + W.surface] === Surface.Dirt) onDirt = true;
       }
-      const lost = y < -4 || (!onDirt && areaAt(x, z).id !== 'airport' && !g.graph.nearest(x, z, 120));
+      const lost = y < -4 || (!onDirt && !OPEN.has(areaAt(x, z).id) && !g.graph.nearest(x, z, 120));
       this.offT = lost ? this.offT + 0.5 : 0;
     }
     const why = this.flipT > 1.5 ? 'Upside down' : y < -4 ? 'Fell out of the city' : this.offT >= 2 ? 'Far from any road' : this.pushT > 0.6 && moved < 1.5 ? 'Not moving' : '';

@@ -15,7 +15,7 @@ import { monumentMaterials } from './monumentTextures';
 export const MAT = {
   asphalt: 0, paving: 1, sandstonePave: 2, paint: 3, concrete: 4, shutters: 5, facadeA: 6, facadeB: 7,
   roof: 8, tank: 9, grass: 10, water: 11, ballast: 12, steel: 13, redstone: 14, marble: 15, arches: 16,
-  stripes: 17, kerb: 18, dome: 19, cable: 20, grime: 21, dirt: 22, carving: 23, oldstone: 24,
+  stripes: 17, kerb: 18, dome: 19, cable: 20, grime: 21, dirt: 22, carving: 23, oldstone: 24, earth: 25,
 } as const;
 const SMOOTH = new Set<number>([MAT.steel, MAT.redstone, MAT.marble, MAT.arches, MAT.stripes, MAT.dome, MAT.carving, MAT.oldstone]);
 
@@ -1370,6 +1370,9 @@ export function createMapMaterials(renderer: THREE.WebGPURenderer, hooks?: Mater
   std(MAT.stripes, { map: tex(renderer, 64, 16, stripes, 18), roughness: 0.6 });
   relief(MAT.kerb, tex(renderer, 128, 96, kerb, 19), 1.2, { roughness: 0.75 });
   relief(MAT.dirt, tex(renderer, 256, 256, dirt, 23), 1.4, { roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  // (Brightened, so that a tint can make pale sand of it as well as mud.)
+  const [soil, clods] = earthTex(renderer);
+  std(MAT.earth, { map: soil, normalMap: clods, color: new THREE.Color(1.55, 1.62, 1.75), roughness: 1 });
   std(MAT.dome, { map: tex(renderer, 128, 128, domeTex, 20), roughness: 0.3 });
   mats[MAT.cable] = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6, side: THREE.DoubleSide });
   std(MAT.grime, {
@@ -1380,7 +1383,7 @@ export function createMapMaterials(renderer: THREE.WebGPURenderer, hooks?: Mater
   groundNodes(renderer, rng(31), { mean: road.mean, lawn: meanOf(lawn) }, {
     asphalt: mats[MAT.asphalt], paint: mats[MAT.paint], concrete: mats[MAT.concrete], grass: mats[MAT.grass],
   });
-  if (hooks) for (const id of [MAT.grime, MAT.asphalt, MAT.paving, MAT.sandstonePave, MAT.concrete, MAT.paint, MAT.kerb, MAT.roof, MAT.marble, MAT.ballast, MAT.dirt, MAT.oldstone]) hooks.wet(mats[id] as THREE.MeshStandardMaterial);
+  if (hooks) for (const id of [MAT.grime, MAT.asphalt, MAT.paving, MAT.sandstonePave, MAT.concrete, MAT.paint, MAT.kerb, MAT.roof, MAT.marble, MAT.ballast, MAT.dirt, MAT.oldstone, MAT.earth]) hooks.wet(mats[id] as THREE.MeshStandardMaterial);
   return mats;
 }
 
@@ -1482,6 +1485,16 @@ const earth: Painter = (g, w, h, rnd) => {
   }
 };
 
+let earthMaps: [THREE.Texture, THREE.Texture] | null = null;
+/** The earth and its relief, painted once for the open ground and the river's banks. */
+function earthTex(renderer: THREE.WebGPURenderer) {
+  if (!earthMaps) {
+    const t = tex(renderer, 512, 512, earth, 21);
+    earthMaps = [t, normalFrom(renderer, t, 2.2)];
+  }
+  return earthMaps;
+}
+
 /** 6 m of old cast concrete: big slabs, worn and stained, cracked, with grit and weeds in the joints. */
 const oldConcrete: Painter = (g, w, h, rnd) => {
   const n = 3, s = w / n;
@@ -1523,7 +1536,7 @@ const oldConcrete: Painter = (g, w, h, rnd) => {
 
 /** Dusty ground between roads (the sim's base slab). */
 export function createGroundMaterial(renderer: THREE.WebGPURenderer) {
-  const t = tex(renderer, 512, 512, earth, 21), slabs = tex(renderer, 512, 512, oldConcrete, 22);
+  const [t, relief] = earthTex(renderer).map((m) => m.clone()), slabs = tex(renderer, 512, 512, oldConcrete, 22);
   // 4.5 m to the picture; the slab moves in steps of 450 m (Game.ts), so nothing slides.
   t.repeat.set(2000, 2000);
   // West of the Ridge road (the expressway and the airport) the city gives way to dry scrub: ochre
@@ -1548,7 +1561,7 @@ export function createGroundMaterial(renderer: THREE.WebGPURenderer) {
     }
   }, 57);
   const m = new THREE.MeshStandardMaterial({
-    map: t, normalMap: normalFrom(renderer, t, 2.2), roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+    map: t, normalMap: relief, roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
   });
   m.normalMap!.repeat.copy(t.repeat);
   const p = positionWorld.xz;

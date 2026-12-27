@@ -2,7 +2,7 @@ import { AREAS, areaAt, areaById } from '../world/zones';
 import type { Game } from '../game/Game';
 import type { Progression } from '../game/Progression';
 import { botWins, fmt, fmtShort } from '../game/Progression';
-import { DIFFICULTY_LABELS, EVENT_BLURBS, EVENT_LABELS, RACEABLE, eventDifficulty, eventZone, gangBonus, gangCars, type EventDef, type EventKind } from '../game/events';
+import { DIFFICULTY_LABELS, EVENT_BLURBS, EVENT_LABELS, RACEABLE, TIMED, eventDifficulty, eventZone, gangBonus, gangCars, type EventDef, type EventKind } from '../game/events';
 import { BOT_LEVELS, BOT_LEVEL_IDS, rivalCount, type BotLevel } from '../game/RaceBots';
 import { eventPreview } from './EventPreview';
 import { carById, carClass } from '../cars/catalog';
@@ -182,6 +182,8 @@ export class Menu {
       s === 'title' ? this.title() : s === 'pause' ? this.pause() : s === 'events' ? this.events() : s === 'settings' ? this.settingsScreen()
       : s === 'controls' ? this.controls() : s === 'data' ? this.dataScreen() : s === 'online' && this.onlinePanel ? this.onlinePanel() : h('div');
     // The same screen drawn again (a setting changed): it stays scrolled where it was.
+    // (And it is already there: it doesn't come in again, nor do its routes draw themselves again.)
+    if (focus !== undefined) for (const el of [panel, ...panel.querySelectorAll('.ev-layout')]) el.classList.add('still');
     const scrolled = focus === undefined ? null : keepScroll(this.el);
     this.el.replaceChildren(panel);
     scrolled?.();
@@ -318,7 +320,7 @@ export class Menu {
     const g = this.game;
     const near = this.prog.list();
     const all = this.evArea === 'all' ? near : near.filter((e) => eventZone(e.id) === this.evArea);
-    const kinds: [typeof this.evKind, string][] = [['all', 'All'], ['race', 'Races'], ['timetrial', 'Time trials'], ['rush', 'Rushes'], ['delivery', 'Deliveries']];
+    const kinds: [typeof this.evKind, string][] = [['all', 'All'], ['race', 'Races'], ['timetrial', 'Time trials'], ['rush', 'Rushes'], ['delivery', 'Deliveries'], ['kidnap', 'Omni jobs']];
     const fits = (e: EventDef) => this.evKind === 'all' || (this.evKind === 'race' ? RACEABLE[e.kind] : e.kind === this.evKind);
     const list = all.filter(fits);
     const sel = list.find((e) => e.id === this.evSel) ?? list[0];
@@ -327,7 +329,7 @@ export class Menu {
     fill(sel);
     const best = g.save.data.best;
     const wins = botWins();
-    const cards = list.map((e) => {
+    const cards = list.map((e, i) => {
       const medal = this.medalOf(e);
       const diff = eventDifficulty(e);
       const w = wins[e.id];
@@ -339,6 +341,7 @@ export class Menu {
           this.evSel = e.id;
           grid.querySelectorAll('.ev-card.sel').forEach((c) => c.classList.remove('sel'));
           card.classList.add('sel');
+          grid.parentElement?.classList.remove('still');
           card.scrollIntoView({ block: 'nearest' });
           fill(e);
         },
@@ -348,7 +351,7 @@ export class Menu {
           detail.querySelector<HTMLElement>('[data-primary]')?.focus();
         },
       },
-      eventPreview(e, g.graph, 'card'),
+      eventPreview(e, g.graph, 'card', i >= 12),
       h(`span.ev-tag.k-${e.kind}`, {}, EVENT_LABELS[e.kind]),
       e.laps > 1 ? h('span.ev-laps', {}, `${e.laps} laps`) : null,
       gangCars(e, this.evLevel) ? h(`span.ev-gang${e.laps > 1 ? '.low' : ''}`, { title: `Gang cars race here on ${BOT_LEVELS[this.evLevel].label}` }, h('i.gang-mark'), 'Gang') : null,
@@ -386,7 +389,7 @@ export class Menu {
     const p = g.car.position;
     const b = g.save.data.best[e.id];
     const diff = eventDifficulty(e);
-    const timed = e.kind === 'rush' || e.kind === 'delivery';
+    const timed = TIMED[e.kind];
     const dist = Math.hypot(e.start.x - p.x, e.start.z - p.z);
     const area = areaById(eventZone(e.id));
     const far = dist > 250;

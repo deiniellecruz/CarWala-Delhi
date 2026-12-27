@@ -15,6 +15,8 @@ const PIPES = 2;
 const FLAMES = PIPES * 2;
 /** Nose down, tail up. */
 const ACROSS = new THREE.Vector3(1, 0, 0);
+/** Left side up, right side down. */
+const ALONG = new THREE.Vector3(0, 0, 1);
 
 /**
  * A flame's shape: a teardrop along local −z (0 at the pipe, 1 at the tip), unit radius at
@@ -69,6 +71,8 @@ export class CarView {
   /** In water: how far below the (flat) ground it stands (m), and how much further the nose (slope). Set by Wading. */
   sink = 0;
   dip = 0;
+  /** In water: how much further down its right side is than its left (rad). */
+  list = 0;
   /** EVs have no exhaust. */
   private electric = false;
   /** Motorcycle: its rider comes off in a hard crash (the lean itself is in the sim's pose). */
@@ -204,7 +208,7 @@ export class CarView {
     this.quaternion.slerpQuaternions(this.qa, this.qb, alpha);
     if (this.sink !== 0) {
       this.position.y -= this.sink;
-      this.quaternion.multiply(this.qa.setFromAxisAngle(ACROSS, this.dip));
+      this.quaternion.multiply(this.qa.setFromAxisAngle(ACROSS, this.dip)).multiply(this.qa.setFromAxisAngle(ALONG, this.list));
     }
     this.root.position.copy(this.position);
     this.root.quaternion.copy(this.quaternion);
