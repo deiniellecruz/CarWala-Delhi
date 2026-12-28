@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import wasmUrl from './generated/carwala_sim.wasm?url';
 import type { RaceTune } from '../race/setup';
 import { TYRES, type Damage, type TyreKind } from '../race/types';
@@ -261,7 +262,7 @@ export class SimBridge {
   }
 
   static async load(dt: number): Promise<SimBridge> {
-    const res = await fetch(wasmUrl);
+    const res = await getFile(wasmUrl);
     const { instance } = await WebAssembly.instantiateStreaming(res, {});
     const ex = instance.exports as unknown as SimExports;
     ex.sim_init(dt);

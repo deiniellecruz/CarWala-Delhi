@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 /**
  * The circuit as numbers: centre line, widths, heights, racing line, grid, pit lane and what lies beside the road.
  * No three.js: the headless checks, the bots and the referee use it too. Built by scripts/circuit/build.ts.
@@ -36,7 +37,7 @@ export class Track {
   static load(url = '/circuits/buddh.json'): Promise<Track> {
     let t = Track.loaded.get(url);
     if (!t) {
-      t = fetch(url).then(async (r) => {
+      t = getFile(url).then(async (r) => {
         if (!r.ok) throw new Error(`${url}: ${r.status}`);
         return Track.parse(await r.json());
       });

@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import { unpackWorld } from './packWorld';
 
 /** Map files asked for early (while the engine and the street textures are still being set up), by URL. */
@@ -6,7 +7,7 @@ const early = new Map<string, Promise<unknown>>();
 async function get(url: string) {
   // (The built game has the roads as a .bin, packed tighter and stored compressed; see vite.config.ts.)
   const packed = import.meta.env.PROD && url.endsWith('world.json');
-  const res = await fetch(packed ? url.replace('world.json', 'world.bin') : url);
+  const res = await getFile(packed ? url.replace('world.json', 'world.bin') : url);
   if (!res.ok) throw new Error(`${url}: ${res.status} (run \`npm run map\`)`);
   return packed ? unpackWorld(await res.arrayBuffer()) : ((await res.json()) as unknown);
 }

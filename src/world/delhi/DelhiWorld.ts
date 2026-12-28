@@ -1,3 +1,4 @@
+import { getFile } from '../../util/files';
 import { fixed } from '../../render/fixed';
 import { mapJson } from '../mapJson';
 import { retire } from '../../render/retire';
@@ -362,7 +363,7 @@ export class DelhiWorld {
 
   private async addSkyline(e: { file: string; at: [number, number]; on: Tile }) {
     {
-      const res = await fetch(`/maps/${e.file}`);
+      const res = await getFile(`/maps/${e.file}`);
       if (!res.ok) return console.warn(`skyline ${e.file}: ${res.status}`);
       if (this.disposed) return;
       const { header, buffer, base } = parseTile(e.file, await res.arrayBuffer(), e.at);

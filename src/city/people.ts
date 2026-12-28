@@ -36,6 +36,7 @@
  *    only for people whose look has that bit in `features`. No extra meshes or draw calls.
  * 3. Run the bake script and add the type's name to TYPES or GANG_TYPES.
  */
+import { getFile } from '../util/files';
 import * as THREE from 'three/webgpu';
 import {
   attribute, bool, dot, float, floor, Fn, fract, instanceIndex, int, ivec2, max, min, mix, mod, normalLocal, normalMap, positionPrevious,
@@ -122,7 +123,7 @@ export function loadPeople(): Promise<Baked | null> {
   loading ??= (async () => {
     for (let n = 0; ; n++) {
       try {
-        const r = await fetch(`${import.meta.env.BASE_URL}people.bin`);
+        const r = await getFile(`${import.meta.env.BASE_URL}people.bin`);
         if (!r.ok) throw new Error(`people.bin: ${r.status}`);
         return (baked = await parse(await r.arrayBuffer()));
       } catch (e) {

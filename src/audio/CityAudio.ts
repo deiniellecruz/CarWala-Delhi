@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import { noiseBuffer } from './CarAudio';
 import { loadSample, loopVoice } from './samples';
 import { speakSynth, type VoiceProfile } from './VoiceSynth';
@@ -192,7 +193,7 @@ export class CityAudio {
     if (!ctx || !this.out) return 0;
     let p = this.clipCache.get(url);
     if (!p) {
-      p = fetch(url).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then((b) => ctx.decodeAudioData(b)).catch(() => null);
+      p = getFile(url).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then((b) => ctx.decodeAudioData(b)).catch(() => null);
       this.clipCache.set(url, p);
     }
     const buf = await p;

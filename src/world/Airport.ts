@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, cos, float, Fn, normalGeometry, normalLocal, positionGeometry, positionPrevious, select, sin, step, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import type { SimBridge } from '../sim/SimBridge';
@@ -412,8 +413,8 @@ export class Airport implements HitTaker {
     this.loading = true;
     try {
       const [d, bin] = await Promise.all([
-        fetch('/maps/airport/airport.json').then((r) => (r.ok ? (r.json() as Promise<AirportData>) : Promise.reject(new Error(`airport.json ${r.status}`)))),
-        fetch('/planes.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`planes.bin ${r.status}`)))),
+        getFile('/maps/airport/airport.json').then((r) => (r.ok ? (r.json() as Promise<AirportData>) : Promise.reject(new Error(`airport.json ${r.status}`)))),
+        getFile('/planes.bin').then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`planes.bin ${r.status}`)))),
       ]);
       this.usePlanes(bin);
       this.place(d);

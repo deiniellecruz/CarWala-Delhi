@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import type * as THREE from 'three/webgpu';
 import { GUN_CLIPS } from './gunSprite';
 
@@ -72,7 +73,7 @@ export class GunSounds {
     const ctx = this.audio.ctx;
     if (this.loading || !ctx) return;
     this.loading = true;
-    fetch(`${import.meta.env.BASE_URL}audio/guns.ogg`)
+    getFile(`${import.meta.env.BASE_URL}audio/guns.ogg`)
       .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
       .then((b) => ctx.decodeAudioData(b))
       .then((b) => (this.buf = b))

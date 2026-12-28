@@ -1,3 +1,4 @@
+import { getFile } from '../../../util/files';
 import * as THREE from 'three/webgpu';
 import { attribute, bool, dot, float, floor, Fn, fract, int, ivec2, mix, mod, normalLocal, normalMap, positionPrevious, positionWorld, screenCoordinate, select, smoothstep, texture, textureLoad, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { SHADOW_LAYER } from '../../../render/layers';
@@ -54,7 +55,7 @@ export function loadCrew(): Promise<Baked | null> {
   loading ??= (async () => {
     for (let n = 0; ; n++) {
       try {
-        const r = await fetch(`${import.meta.env.BASE_URL}crew.bin`);
+        const r = await getFile(`${import.meta.env.BASE_URL}crew.bin`);
         if (!r.ok) throw new Error(`crew.bin: ${r.status}`);
         return await parse(await r.arrayBuffer());
       } catch (e) {

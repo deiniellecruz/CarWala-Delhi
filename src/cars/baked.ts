@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 /**
  * Car bodies built ahead of time by scripts/cars/build-cars.ts (public/cars/<id>.bin).
  *
@@ -67,7 +68,7 @@ export const loadFar = (ids: string[]) => Promise.all(ids.map((id) => loadCar(`$
 export function loadCar(id: string): Promise<Baked | null> {
   let p = waiting.get(id);
   if (!p) {
-    p = fetch(`${import.meta.env.BASE_URL}cars/${id}.bin`).then(async (r) => {
+    p = getFile(`${import.meta.env.BASE_URL}cars/${id}.bin`).then(async (r) => {
       // The dev server answers a missing file with the page itself.
       if (!r.ok || /html/.test(r.headers.get('content-type') ?? '')) return null;
       const b = parse(await r.arrayBuffer());

@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 import * as THREE from 'three/webgpu';
 import { attribute, float, floor, Fn, fract, mix, normalGeometry, normalLocal, positionGeometry, positionPrevious, select, sin, cos, sqrt, step, uniform, varying, vec2, vec3 } from 'three/tsl';
 import { SHADOW_LAYER } from '../render/layers';
@@ -45,7 +46,7 @@ const loading: Promise<VehicleFile | null> = (async () => {
   // A dropped connection gets more tries: without this file the traffic is there but can't be seen.
   for (let k = 0; ; k++) {
     try {
-      const r = await fetch(`${import.meta.env?.BASE_URL ?? '/'}traffic.bin`);
+      const r = await getFile(`${import.meta.env?.BASE_URL ?? '/'}traffic.bin`);
       return r.ok && !/html/.test(r.headers.get('content-type') ?? '') ? parse(await r.arrayBuffer()) : null;
     } catch (e) {
       if (k > 3) throw e;

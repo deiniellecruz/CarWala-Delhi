@@ -1,3 +1,4 @@
+import { getFile } from '../util/files';
 /**
  * Recorded sound effects (CC0, see public/audio/CREDITS.md), decoded once per
  * audio context. A clip that fails to load or decode resolves to null and the
@@ -14,7 +15,7 @@ export function loadSample(ctx: AudioContext, name: SampleName): Promise<AudioBu
   if (!m) cache.set(ctx, (m = new Map()));
   let p = m.get(name);
   if (!p) {
-    p = fetch(`${import.meta.env.BASE_URL}audio/${name}.ogg`)
+    p = getFile(`${import.meta.env.BASE_URL}audio/${name}.ogg`)
       .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
       .then((b) => ctx.decodeAudioData(b))
       .catch((e) => {

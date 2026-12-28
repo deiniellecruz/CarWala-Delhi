@@ -1,6 +1,7 @@
+import { getFile } from '../../util/files';
 /** Unpacks public/circuits/crowd.webp into RGBA bytes, each colour multiplied by how solid it is (as light, not as stored). For the worker, or the page where that can't. */
 export async function unpackSheet(url: string, canvas: () => HTMLCanvasElement | OffscreenCanvas): Promise<Uint8Array> {
-  const r = await fetch(url);
+  const r = await getFile(url);
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   const img = await createImageBitmap(await r.blob()), w = img.width, h = img.height / 2, c = canvas();
   c.width = w;
