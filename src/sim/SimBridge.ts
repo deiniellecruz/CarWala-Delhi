@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import wasmUrl from './generated/carwala_sim.wasm?url';
 import type { RaceTune } from '../race/setup';
 import { TYRES, type Damage, type TyreKind } from '../race/types';

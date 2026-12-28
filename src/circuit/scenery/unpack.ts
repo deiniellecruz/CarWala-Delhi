@@ -1,4 +1,4 @@
-import { getFile } from '../../util/files';
+import { getFile } from '../../util/files.ts';
 /** Unpacks public/circuits/crowd.webp into RGBA bytes, each colour multiplied by how solid it is (as light, not as stored). For the worker, or the page where that can't. */
 export async function unpackSheet(url: string, canvas: () => HTMLCanvasElement | OffscreenCanvas): Promise<Uint8Array> {
   const r = await getFile(url);

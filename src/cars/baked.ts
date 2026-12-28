@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 /**
  * Car bodies built ahead of time by scripts/cars/build-cars.ts (public/cars/<id>.bin).
  *

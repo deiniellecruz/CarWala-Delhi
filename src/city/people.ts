@@ -36,7 +36,7 @@
  *    only for people whose look has that bit in `features`. No extra meshes or draw calls.
  * 3. Run the bake script and add the type's name to TYPES or GANG_TYPES.
  */
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import * as THREE from 'three/webgpu';
 import {
   attribute, bool, dot, float, floor, Fn, fract, instanceIndex, int, ivec2, max, min, mix, mod, normalLocal, normalMap, positionPrevious,

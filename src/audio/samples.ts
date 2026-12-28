@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 /**
  * Recorded sound effects (CC0, see public/audio/CREDITS.md), decoded once per
  * audio context. A clip that fails to load or decode resolves to null and the

@@ -1,4 +1,4 @@
-import { getFile } from '../../util/files';
+import { getFile } from '../../util/files.ts';
 import { fixed } from '../../render/fixed';
 import { mapJson } from '../mapJson';
 import { retire } from '../../render/retire';

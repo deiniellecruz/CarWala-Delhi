@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import type * as THREE from 'three/webgpu';
 import { GUN_CLIPS } from './gunSprite';
 

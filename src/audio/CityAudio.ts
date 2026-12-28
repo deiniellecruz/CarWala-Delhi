@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import { noiseBuffer } from './CarAudio';
 import { loadSample, loopVoice } from './samples';
 import { speakSynth, type VoiceProfile } from './VoiceSynth';

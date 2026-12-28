@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import { unpackWorld } from './packWorld';
 
 /** Map files asked for early (while the engine and the street textures are still being set up), by URL. */

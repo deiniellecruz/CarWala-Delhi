@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, cos, float, Fn, normalGeometry, normalLocal, positionGeometry, positionPrevious, select, sin, step, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import type { SimBridge } from '../sim/SimBridge';

@@ -1,4 +1,4 @@
-import { getFile } from '../../../util/files';
+import { getFile } from '../../../util/files.ts';
 import * as THREE from 'three/webgpu';
 import { attribute, bool, dot, float, floor, Fn, fract, int, ivec2, mix, mod, normalLocal, normalMap, positionPrevious, positionWorld, screenCoordinate, select, smoothstep, texture, textureLoad, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { SHADOW_LAYER } from '../../../render/layers';

@@ -1,4 +1,4 @@
-import { getFile } from '../util/files';
+import { getFile } from '../util/files.ts';
 /**
  * The circuit as numbers: centre line, widths, heights, racing line, grid, pit lane and what lies beside the road.
  * No three.js: the headless checks, the bots and the referee use it too. Built by scripts/circuit/build.ts.

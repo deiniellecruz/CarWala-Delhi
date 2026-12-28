@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { getFile } from '../../util/files';
+import { getFile } from '../../util/files.ts';
 import { buffersOf, packStreets, parseTile } from './tileFormat';
 
 /** Fetches, parses and packs map tiles off the main thread; the buffers are transferred, not copied. */
