@@ -16,6 +16,7 @@ const { indexed, paint } = await import('../src/ui/mapPaint.ts');
 const { RoadGraph } = await import('../src/world/delhi/RoadGraph.ts');
 const { AREAS, areaAt, areaRect, toWorld } = await import('../src/world/zones.ts');
 const { DROP, settleSpots, startNear } = await import('../src/world/spots.ts');
+const { LUCKY, LuckyDip } = await import('../src/world/lucky.ts');
 
 let failed = 0, passed = 0;
 const check = (ok: boolean, what: string) => {
@@ -213,6 +214,25 @@ console.log(`${painted} pictures painted, at most ${(most / 1e6).toFixed(1)} MB 
     check(performance.now() - t0 < 60, `placing names takes ${(performance.now() - t0).toFixed(0)} ms at ${k} px/m`);
     check(n > 0, `some street names show at ${k} px/m`);
   }
+}
+
+// --- The dice -----------------------------------------------------------------------------------------
+{
+  const spots: { name: string; x: number; z: number }[] = JSON.parse(readFileSync(new URL('../public/maps/delhi/manifest.json', import.meta.url), 'utf8')).spawns;
+  const all = LUCKY.map((l) => ({ ...l, at: spots.find((s) => s.name === l.name) ?? graph.places.find((p) => p.name === l.name) }));
+  for (const l of all) check(!!l.at, `the dice knows the way to ${l.name}`);
+  const places = all.filter((l) => l.at).map((l) => ({ name: l.name, x: l.at!.x, z: l.at!.z })), dip = new LuckyDip();
+  let last = places[0], again = 0, near = 0;
+  const seen = new Set<string>();
+  for (let i = 0; i < 400; i++) {
+    const p = dip.pick(places, last, false);
+    if (!p || p === 'ramp') continue;
+    if (p === last) again++;
+    if (Math.hypot(p.x - last.x, p.z - last.z) < 700) near++;
+    seen.add(p.name);
+    last = p;
+  }
+  check(!again && !near && seen.size === places.length, `400 rolls reach all ${places.length} places, never the same twice running`);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

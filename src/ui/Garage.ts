@@ -34,7 +34,7 @@ const RIM_COLOR_NAMES = ['Silver', 'Gloss black', 'Gold', 'Copper', 'White', 'Re
 const TRUCK_RIM_COLORS = [0x2e331c, 0x8a7a55, 0x1c1d1f, 0x55595e, 0xb87333, 0xd4af37];
 const TRUCK_RIM_COLOR_NAMES = ['Olive steel', 'Desert sand', 'Black', 'Gunmetal', 'Bronze', 'Gold'];
 const GLOW_NAMES = ['Cyan', 'Magenta', 'Toxic green', 'Amber', 'Red', 'Violet', 'White'];
-const PAINT_NAMES = [
+export const PAINT_NAMES = [
   'Desert beige', 'Arctic white', 'Midnight black', 'Silky silver', 'Racing red', 'Burgundy', 'Saffron', 'Blaze orange',
   'Sky blue', 'Royal blue', 'Forest green', 'Olive', 'Purple haze', 'Rani pink', 'Teal', 'Coffee brown',
 ];
@@ -175,23 +175,25 @@ const SIL: Record<BodyStyle, string> = {
   auto: 'M10 30V12q0-5 5-5h40q4 0 6 4l4 8h14q8 0 10 5l4 6z',
 };
 const wheelsFor = (s: BodyStyle) => (s === 'bike' ? [[26, 28, 8], [92, 28, 8]] : s === 'auto' ? [[30, 31, 5.5], [96, 31, 5.5]] : [[30, 30, 7], [92, 30, 7]]);
-/** The military vehicles have their own shapes: a gun on the roof, tracks instead of wheels. */
+/** These have their own shapes: a gun on the roof, tracks instead of wheels, wings on open wheels. */
 const MIL_SIL: Partial<Record<NonNullable<CarDef['model']>, string>> = {
   gunTruck: 'M8 31V12q0-3 3-3h22V5h9V3h20v2.5H46V9h16q3 0 5 2l8 8 21 2q6 1 6 5v5z',
   tank: 'M30 17l5-8q1-2 4-2h27q3 0 5 2l2 2h43v3H74l-1 3h24l9 6H8l6-6z',
+  f1: 'M3 32v-3l16-2 25-7 9-1 5-5q3-3 8-3l9 1 20 8h9l-1-11h13l1 4-7 1v16l-10 3H16z',
 };
-function silhouette(c: CarDef) {
+export function silhouette(c: CarDef, color = c.color) {
   const mil = c.model && MIL_SIL[c.model];
   if (mil) {
     const run = c.model === 'tank'
       ? `<rect x="9" y="24" width="96" height="13" rx="6.5" class="sil-wheel"/>${[18, 31, 44, 57, 70, 83, 96].map((x) => `<circle cx="${x}" cy="30.5" r="3.6" class="sil-wheel"/>`).join('')}`
+      : c.model === 'f1' ? [[26, 29, 8.5], [97, 29, 9]].map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" class="sil-wheel"/>`).join('')
       : wheelsFor(c.style).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="8.5" class="sil-wheel"/>`).join('');
-    return `<svg viewBox="0 0 120 40" aria-hidden="true"><path d="${mil}" fill="${hex(c.color)}"${darkRim(c.color)}/>${run}</svg>`;
+    return `<svg viewBox="0 0 120 40" aria-hidden="true"><path d="${mil}" fill="${hex(color)}"${darkRim(color)}/>${run}</svg>`;
   }
   const wheels = wheelsFor(c.style).map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" class="sil-wheel"/>`).join('');
   const body = c.style === 'bike'
-    ? `<path d="${SIL.bike}" fill="none" stroke="${darkRim(c.color) ? '#8f8778' : hex(c.color)}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`
-    : `<path d="${SIL[c.style] ?? SIL.sedan}" fill="${hex(c.color)}"${darkRim(c.color)}/>`;
+    ? `<path d="${SIL.bike}" fill="none" stroke="${darkRim(color) ? '#8f8778' : hex(color)}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`
+    : `<path d="${SIL[c.style] ?? SIL.sedan}" fill="${hex(color)}"${darkRim(color)}/>`;
   return `<svg viewBox="0 0 120 40" aria-hidden="true">${body}${wheels}</svg>`;
 }
 
@@ -399,6 +401,10 @@ export class Garage {
     this.el.addEventListener('pointerout', (e) => {
       if (!this.el.contains(e.relatedTarget as Node)) this.hover(null, true);
     });
+    // The browser notices what is under a still pointer only a moment after a redraw: until it moves again, `at` marks it.
+    const moved = () => this.el.querySelector('.at')?.classList.remove('at');
+    this.el.addEventListener('pointermove', moved);
+    addEventListener('keydown', moved);
     // Any press in the garage unlocks audio (horn previews).
     this.el.addEventListener('pointerdown', () => this.game.audio.start());
     addEventListener('resize', () => this.open && this.frame());
@@ -434,6 +440,7 @@ export class Garage {
     document.body.classList.add('in-garage');
     this.stage.enter(this.tableRadius(this.def));
     this.game.indoors = true;
+    this.game.car.onBench = true;
     glowEnv.studio = true;
     this.last = performance.now();
     padNav.reset();
@@ -475,6 +482,63 @@ export class Garage {
     requestAnimationFrame(() => (this.el.querySelector<HTMLElement>('[data-autofocus]') ?? this.el.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true }));
   }
 
+  /** A vehicle on the turntable with someone else's screen over it (the circuit race's picker). */
+  private benchUp: { id: string; w: number; l: number; yaw: boolean } | null = null;
+
+  /**
+   * Puts `id`, built as `owned`, on the turntable without the garage's own panels: the first call
+   * opens the workshop, later ones swap the vehicle.
+   */
+  bench(id: string, owned: OwnedCar) {
+    const g = this.game, def = carById(id), first = !this.benchUp;
+    const cur = this.data.current, had = this.data.owned[id];
+    this.stage.enter(this.tableRadius(def));
+    g.indoors = true;
+    g.car.onBench = true;
+    glowEnv.studio = true;
+    this.data.owned[id] = owned;
+    this.data.current = id;
+    try {
+      g.applyCurrentCar();
+    } finally {
+      this.data.current = cur;
+      if (had) this.data.owned[id] = had;
+      else delete this.data.owned[id];
+    }
+    this.benchUp = { id, w: def.width, l: def.length, yaw: def.style !== 'bike' && def.style !== 'auto' };
+    const f = this.focus(null, def), rig = g.rig;
+    Object.assign(rig.showroomFocus, f, { dist: f.dist * 1.12 * Math.max(1, 1.6 / (innerWidth / Math.max(1, innerHeight))) });
+    this.stage.size(this.tableRadius(def));
+    if (!first) return;
+    rig.showroomShift = 0;
+    rig.showroomRaise = 0.42;
+    this.last = performance.now();
+    const tick = (t: number) => {
+      const b = this.benchUp;
+      if (!b) return;
+      const dt = Math.min(0.1, (t - this.last) / 1000), at = g.car.root.position;
+      this.last = t;
+      this.stage.update(dt, at.x, this.tyreFloor(), at.z, b.yaw ? { yaw: g.carYaw, w: b.w, l: b.l } : null);
+      this.raf = requestAnimationFrame(tick);
+    };
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(tick);
+  }
+
+  /** The picker is done: the workshop goes and the player's own car is back. */
+  benchDone() {
+    if (!this.benchUp) return;
+    this.benchUp = null;
+    cancelAnimationFrame(this.raf);
+    this.stage.exit();
+    this.game.indoors = false;
+    this.game.car.onBench = false;
+    glowEnv.studio = false;
+    this.game.rig.showroomShift = 0;
+    this.game.rig.showroomRaise = 0;
+    this.game.applyCurrentCar();
+  }
+
   hide() {
     if (!this.open) return;
     this.stopHorn();
@@ -487,6 +551,7 @@ export class Garage {
     cancelAnimationFrame(this.raf);
     this.stage.exit();
     this.game.indoors = false;
+    this.game.car.onBench = false;
     glowEnv.studio = false;
     this.game.rig.showroomShift = 0;
     this.game.rig.showroomRaise = 0;
@@ -734,11 +799,14 @@ export class Garage {
     // A new screen slides its panels in; a re-render of the same screen (a pick, a purchase) doesn't.
     const screen = `${this.view}:${this.view === 'build' ? this.slot ?? '' : ''}`;
     // The same screen again (a pick, a purchase): its lists stay scrolled where they were.
-    const scrolled = screen === this.shown ? keepScroll(this.el) : null;
+    const same = screen === this.shown, scrolled = same ? keepScroll(this.el) : null;
+    const under = same ? [...this.el.querySelectorAll<HTMLElement>('[data-opt]:hover, [data-k]:hover, .at')].pop()?.dataset : null;
     if (screen !== this.shown) body.classList.add('enter', this.shown.startsWith(this.view) ? 'enter-part' : 'enter-screen');
     this.shown = screen;
     this.el.replaceChildren(head, body, this.leader, this.notice);
     scrolled?.();
+    const at = under?.opt ? `[data-opt="${CSS.escape(under.opt)}"]` : under?.k ? `[data-k="${CSS.escape(under.k)}"]` : null;
+    if (at) this.el.querySelector(at)?.classList.add('at');
     const back = prev ? this.el.querySelector<HTMLElement>(`[data-k="${CSS.escape(prev)}"]`) : null;
     if (back && !(back as HTMLButtonElement).disabled) back.focus({ preventScroll: true });
     else if (document.activeElement === document.body || !this.el.contains(document.activeElement)) this.el.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true });
@@ -934,7 +1002,7 @@ export class Garage {
     const price = costTo(this.def, o, u, level);
     if (!this.spend(price)) return false;
     fitLevel(o, k, level);
-    this.game.applyCurrentCar();
+    this.game.applyCurrentCar(false);
     this.game.save.touch();
     this.say(`${u.label}: ${levelText(u, level).name}${price ? ` fitted, −${rupees(price)}` : ' refitted'}`);
     return true;
@@ -993,7 +1061,7 @@ export class Garage {
           onclick: () => {
             if (!this.spend(maxCost)) return;
             for (const u of UPGRADES) fitLevel(o, u.key, u.price.length);
-            this.game.applyCurrentCar();
+            this.game.applyCurrentCar(false);
             this.game.save.touch();
             this.say(`Maxed out, −${rupees(maxCost)}`);
             this.render('slot:engine');
@@ -1055,18 +1123,18 @@ export class Garage {
   private sections(s: SlotId): Section[] {
     const o = this.owned, L = o.look, def = this.def;
     /** Fits a style change: the real look changes and the car is rebuilt (or just repainted). */
-    const look = (fn: (l: CarLook) => void, kind: PreviewKind = 'model') => () => {
+    const look = (key: string, fn: (l: CarLook) => void, kind: PreviewKind = 'model') => () => {
       fn(L);
       this.game.save.touch();
-      // What is fitted now is what the preview showed: nothing to put back.
+      // What is fitted now is what the preview showed: nothing to put back, and nothing to build again.
+      const onShow = this.pv.shown === key;
       this.pv.shown = this.pv.want = null;
       this.pv.timer = 0;
-      if (kind !== 'paint') this.game.applyCurrentCar();
-      else this.game.car.repaint(L.color, L.finish);
+      if (!onShow) this.showLook(L, kind);
       this.render();
     };
     const opt = (key: string, label: string, on: boolean, fn: (l: CarLook) => void, art?: string | number, note?: string, kind: PreviewKind = 'model'): Opt =>
-      ({ key, label, on, apply: look(fn, kind), preview: fn, kind, art, note, price: 0 });
+      ({ key, label, on, apply: look(key, fn, kind), preview: fn, kind, art, note, price: 0 });
     if (s === 'compound') {
       const base = def.params.compound ?? 0, cur = o.compound < 0 ? base : o.compound;
       return [{
@@ -1080,7 +1148,7 @@ export class Garage {
               if (!free && !this.spend(COMPOUND_PRICE)) return;
               if (!free) o.compounds = [...(o.compounds ?? []), i];
               o.compound = i === base ? -1 : i;
-              this.game.applyCurrentCar();
+              this.game.applyCurrentCar(false);
               this.game.save.touch();
               this.say(`${n} tyres fitted${free ? '' : `, −${rupees(COMPOUND_PRICE)}`}`);
             },
@@ -1114,7 +1182,7 @@ export class Garage {
       case 'paint':
         return [
           { title: 'Colour', layout: 'grid', opts: PAINTS.map((c, i) => opt(`p${i}`, PAINT_NAMES[i], c === L.color, (l) => (l.color = c), c, undefined, 'paint')),
-            extra: custom(L.color, (c) => look((l) => (l.color = c), 'paint')(), PAINTS) },
+            extra: custom(L.color, (c) => look('', (l) => (l.color = c), 'paint')(), PAINTS) },
           { title: 'Finish', layout: 'grid', opts: FINISHES.map((f) => opt(`f:${f}`, f[0].toUpperCase() + f.slice(1), f === L.finish, (l) => (l.finish = f), `<span class="finish-chip finish-${f}" style="--c:${hex(L.color)}"></span>`, FINISH_NOTE[f], 'paint')) },
         ];
       case 'wheels': {
@@ -1126,7 +1194,7 @@ export class Garage {
         return [
           { title: model === 'f1' ? 'Wheel face' : 'Style', layout: 'grid', opts: names.map((r, i) => opt(`r${i}`, r, i === (L.rim < names.length ? L.rim : 0), (l) => (l.rim = i), art(i), notes[i])) },
           { title: model === 'f1' ? 'Cover colour' : 'Colour', layout: 'grid', opts: colours.map((c, i) => opt(`rc${i}`, cnames[i], c === rimC, (l) => (l.rimColor = c), c)),
-            extra: custom(rimC, (c) => look((l) => (l.rimColor = c))(), colours) },
+            extra: custom(rimC, (c) => look('', (l) => (l.rimColor = c))(), colours) },
         ];
       }
       case 'livery': {
@@ -1158,7 +1226,7 @@ export class Garage {
         const input = h('input.plate', {
           value: L.plate, maxLength: 13, spellcheck: false, ariaLabel: 'Number plate', 'data-k': 'plate',
           onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur(); },
-          onchange: (e: Event) => look((l) => (l.plate = (e.target as HTMLInputElement).value.toUpperCase().slice(0, 13) || 'DL 3C AB 1234'))(),
+          onchange: (e: Event) => look('', (l) => (l.plate = (e.target as HTMLInputElement).value.toUpperCase().slice(0, 13) || 'DL 3C AB 1234'))(),
         });
         return [{ layout: 'grid', opts: [], extra: h('label.plate-edit', {}, h('span.plate-ind', {}, 'IND'), input) }];
       }
@@ -1451,6 +1519,8 @@ export class Garage {
    * option; leaving the options hands back to the focused one.
    */
   private hover(t: Element | null, pointer: boolean) {
+    // Crossing the gap between two options: what the last one showed stays on until the next.
+    if (pointer && t?.closest('.gx-opts') && !t.closest('[data-opt]')) return;
     this.leaderFor(t);
     const o = this.owned;
     let at = t?.closest<HTMLElement>('[data-preview], [data-opt], [data-price]') ?? null;

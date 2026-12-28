@@ -25,7 +25,7 @@ pub enum Ride {
 }
 
 /// Most a bike leans, rad (41°).
-const LEAN_MAX: f32 = 0.716;
+pub(crate) const LEAN_MAX: f32 = 0.716;
 /// A collision that takes this much off a bike's speed in an instant (m/s) puts it down.
 const BIKE_FALL_DV: f32 = 10.0;
 /// Past this tilt (rad) it's going over whatever the rider does.
@@ -59,12 +59,14 @@ pub struct RideState {
     /// Which way the ride is travelling (rad about +Y) and how fast that turns, smoothed.
     course: f32,
     course_rate: f32,
+    /// Race bikes: how far inside its path the nose points when the tyres hold the lean it has, rad (+ = leaning right).
+    lean_slip: f32,
     /// Seconds left in which a standing start can lift the front wheel.
     launch: f32,
     /// Trike: 0 = balanced .. 1 = nothing left to hold it up.
     pub over: f32,
     /// Velocity lost to collisions over the last few hundredths of a second, m/s (fades).
-    knock: Vector,
+    pub(crate) knock: Vector,
 }
 
 impl RideState {
@@ -198,7 +200,7 @@ impl Vehicle {
         let mu = if r.mu > 0.05 { r.mu } else { self.tire.mu * p.grip_scale };
         // As far over as the road's grip allows (wet and dirt: more upright), a little less
         // on the brakes, which need some of that grip.
-        let max = (0.88 * mu).atan().min(LEAN_MAX) * (1.0 - 0.3 * i.brake) * if i.handbrake { 0.6 } else { 1.0 };
+        let max = (0.88 * mu).atan().min(self.lean_max) * (1.0 - 0.3 * i.brake) * if i.handbrake { 0.6 } else { 1.0 };
         // Slowly, the lean is whatever full use of the bar asks for; faster, the bar asks for a
         // share of the full lean.
         let bar = i.steer.abs() * p.max_steer;
@@ -206,12 +208,26 @@ impl Vehicle {
         r.lean_want = if self.gear > 0 { crawl.min(i.steer.abs() * max).copysign(i.steer) } else { 0.0 };
         r.lean = left.y.clamp(-1.0, 1.0).asin();
         // The turn the current lean is balanced for: tan φ = v²/(g·R), δ = wheelbase / R.
+        // In a race the lean gets the turn it promises: the front tyre, which has less grip than the rear, needs that much
+        // more angle for its share of it, or the bike runs wide.
+        let extra = if self.racing {
+            let rear = p.rear_grip_scale.max(1.0);
+            let angle = |q: f32| self.tire.peak_slip_angle * (1.0 - (1.0 - q.min(0.96)).sqrt());
+            let q = r.lean.tan().abs() / (mu * 2.0 / (1.0 + rear));
+            r.lean_slip = (angle(q / rear) - 0.5 * wb * G * r.lean.tan().abs() / (v * v).max(40.0)).max(0.0).copysign(r.lean);
+            (angle(q) - angle(q / rear)).copysign(r.lean)
+        } else {
+            0.0
+        };
         let from_lean = (wb * G * r.lean.tan() / (v * v).max(1.0)).atan();
         let k = smooth((v.abs() - 3.0) / 3.5);
-        r.steer = (i.steer * p.max_steer * (1.0 - k) + from_lean * k).clamp(-p.max_steer, p.max_steer);
+        r.steer = (i.steer * p.max_steer * (1.0 - k) + (from_lean + extra) * k).clamp(-p.max_steer, p.max_steer);
         // Counter-steer: the bar flicks the other way while the bike falls into the turn.
         let roll_rate = body.angvel().dot(fwd);
-        let flick = 0.05 * (roll_rate / 2.5).clamp(-1.0, 1.0) * smooth((v - 7.0) / 6.0);
+        // (In a race no more of it than the bend itself will need: at 150 km/h a fixed flick pushes the front
+        // tyre the wrong way for a second, 40 m of road.)
+        let most = if self.racing { (0.6 * wb * G / (v * v).max(1.0)).min(0.05) } else { 0.05 };
+        let flick = most * (roll_rate / 2.5).clamp(-1.0, 1.0) * smooth((v - 7.0) / 6.0);
         -(r.steer - flick).clamp(-p.max_steer, p.max_steer)
     }
 
@@ -250,8 +266,15 @@ impl Vehicle {
             if grounded {
                 body.apply_torque_impulse(-fwd * roll_torque, true);
                 w = body.angvel();
-                let k = 9.0 - 3.0 * smooth((v - 12.0) / 22.0);
-                let acc = (k * k * (self.ride.lean_want - self.ride.lean) - 1.8 * k * w.dot(fwd)).clamp(-32.0, 32.0);
+                let acc = if self.racing {
+                    // Quick into a bend at any speed, but no quicker from one side to the other than a rider can
+                    // heave it over: faster, and it jumps off its own wheels on the way up.
+                    let rate = (5.0 * (self.ride.lean_want - self.ride.lean)).clamp(-2.7, 2.7);
+                    (16.2 * (rate - w.dot(fwd))).clamp(-24.0, 24.0)
+                } else {
+                    let k = 9.0 - 3.0 * smooth((v - 12.0) / 22.0);
+                    (k * k * (self.ride.lean_want - self.ride.lean) - 1.8 * k * w.dot(fwd)).clamp(-32.0, 32.0)
+                };
                 w += fwd * (acc * dt);
             }
             // Clutch dumped at a standstill (or nitro at low speed): the front comes up for a
@@ -284,7 +307,7 @@ impl Vehicle {
             w = body.angvel();
             let roll = self.ride.lean;
             let push = smooth((v * self.yaw_rate * roll.signum() - 3.5) / 2.5);
-            let want = TRIKE_TWO_WHEEL.copysign(roll) * push;
+            let want = if self.racing { 0.13 } else { TRIKE_TWO_WHEEL }.copysign(roll) * push;
             let acc = (36.0 * (want - roll) - 9.0 * w.dot(fwd)).clamp(-14.0, 14.0);
             w += fwd * (acc * balance * dt);
         }
@@ -301,10 +324,13 @@ impl Vehicle {
             } else if bike {
                 let wb = (self.params.wheel_mounts[FL].z - self.params.wheel_mounts[RL].z).max(0.5);
                 let cap = self.ride.mu.max(0.2) * G / v.max(1.0);
-                let turn = (-v * self.ride.steer.tan() / wb).clamp(-cap, cap);
+                let turn = if self.racing && v > 6.5 { -G * self.ride.lean.tan() / v } else { -v * self.ride.steer.tan() / wb }.clamp(-cap, cap);
                 // Out of line (a slide just ended, a patch of dirt): brought back in, not snapped.
-                let out = (slip.abs() - 0.09).max(0.0).copysign(slip);
-                (turn + 4.0 * out, 10.0)
+                // (In a race sooner and harder: crabbing after a flick from one side to the other eats the grip of
+                // the next bend.)
+                let (from, pull, slip) = if self.racing { (0.015, 9.0, slip - self.ride.lean_slip) } else { (0.09, 4.0, slip) };
+                let out = (slip.abs() - from).max(0.0).copysign(slip);
+                (turn + pull * out, 10.0)
             } else {
                 (wy, 0.0)
             };
@@ -321,6 +347,11 @@ impl Vehicle {
         let pushing = roll.abs() > 0.17 && self.forward_speed > 11.4 && lat > 4.5;
         let r = &mut self.ride;
         r.lean = roll;
+        if self.racing {
+            // Held for as long as it takes, unless something has thrown it over already.
+            r.over = if roll.abs() > 0.8 { 1.0 } else { 0.0 };
+            return 1.0 - r.over;
+        }
         r.over = if pushing { r.over + dt / TRIKE_BALANCE } else { r.over - dt / 0.7 }.clamp(0.0, 1.0);
         // Falling already: there's no catching it.
         if roll.abs() > 0.6 {
@@ -357,7 +388,7 @@ impl Vehicle {
         }
     }
 
-    fn fall(&mut self, world: &mut PhysicsWorld, knock: f32) {
+    pub(crate) fn fall(&mut self, world: &mut PhysicsWorld, knock: f32) {
         let push = self.ride.knock;
         let lean = self.ride.lean;
         self.ride = RideState { down: 1e-3, lean, ..Default::default() };
@@ -414,7 +445,6 @@ impl Vehicle {
         self.tc_active = false;
         self.abs_active = false;
         self.esc_active = false;
-        self.pending_shift = 0;
         self.gear = 1;
         self.rpm += (self.params.idle_rpm - self.rpm) * (1.0 - (-3.0 * dt).exp());
         self.ride.lean = (pose.rotation * Vector::X).y.clamp(-1.0, 1.0).asin();
@@ -572,6 +602,70 @@ mod tests {
                 assert!(lean(&sim).abs() < 2.0, "back upright: {:.1}°", lean(&sim));
             }
         }
+    }
+
+    #[test]
+    fn a_race_auto_lifts_a_wheel_but_stays_up() {
+        let mut sim = ride(Ride::Trike);
+        for (k, v) in [("grip", 1.3), ("torque", 95.0), ("final_drive", 2.9), ("drag", 0.85), ("com_y", -0.16), ("max_steer", 32.0), ("brake", 1100.0)] {
+            sim.set_param_by_key(k, v);
+        }
+        sim.set_race(Some(0), 0.0);
+        for (v, flip) in [(18.0, 99.0), (30.0, 99.0), (33.0, 0.7), (25.0, 1.3)] {
+            sim.place(Vector::new(0.0, 0.7, 0.0), 0.0, v);
+            let (mut most, mut up) = (0.0f32, 0);
+            run(&mut sim, 6.0, |s, t| {
+                s.input.throttle = 1.0;
+                s.input.steer = if (t / flip) as i32 % 2 == 0 { 1.0 } else { -1.0 };
+                most = most.max(s.car.ride.lean.abs());
+                up += (s.state[idx::CONTACTS] < 4.0) as i32;
+            });
+            println!("race auto at {v} m/s, over every {flip} s: roll {:.0}°, wheel up {:.1} s", most.to_degrees(), up as f32 * DT);
+            assert!(!sim.car.ride.is_down() && most < 0.5);
+        }
+    }
+
+    #[test]
+    fn a_race_bike_turns_the_way_it_is_steered() {
+        let mut sim = ride(Ride::Bike);
+        for (k, v) in [("grip", 1.35), ("torque", 92.0), ("final_drive", 3.95), ("drag", 0.46), ("rear_grip", 1.12)] {
+            sim.set_param_by_key(k, v);
+        }
+        sim.set_race(Some(1), 0.0);
+        sim.place(Vector::new(0.0, 0.75, 0.0), 0.0, 40.0);
+        run(&mut sim, 0.3, |s, _| s.input.throttle = 0.5);
+        let x0 = sim.state[0];
+        // Right is -X.
+        let (mut wrong, mut soon) = (0.0f32, 0.0);
+        run(&mut sim, 2.0, |s, t| {
+            s.input.steer = 0.9;
+            wrong = wrong.max(s.state[0] - x0);
+            if t < 0.9 {
+                soon = s.state[0] - x0;
+            }
+        });
+        // And straight over to the other side, without hopping off its wheels.
+        let mut air = 0;
+        run(&mut sim, 1.5, |s, _| {
+            s.input.steer = -1.0;
+            air += (s.state[idx::CONTACTS] == 0.0) as i32;
+        });
+        // Hard on the brakes in the middle of a bend: it slows down and keeps its line.
+        sim.place(Vector::new(0.0, 0.75, 0.0), 0.0, 38.0);
+        run(&mut sim, 1.2, |s, _| {
+            s.input.throttle = 0.3;
+            s.input.steer = 0.7;
+        });
+        let (mut slid, v0) = (0.0f32, sim.state[idx::SPEED]);
+        run(&mut sim, 1.2, |s, _| {
+            s.input.throttle = 0.0;
+            s.input.brake = 1.0;
+            slid = slid.max(s.car.body_slip.abs());
+        });
+        println!("race bike braking in a bend: {:.0} to {:.0} m/s, slides {:.0}° at most", v0, sim.state[idx::SPEED], slid.to_degrees());
+        assert!(slid < 0.12 && sim.state[idx::SPEED] < v0 - 3.0 && !sim.car.ride.is_down());
+        println!("race bike at 40 m/s: {wrong:.2} m the wrong way, {soon:.2} m over after 0.9 s, {air} steps in the air in a flick");
+        assert!(wrong < 0.1 && soon < -0.5 && air < 6 && !sim.car.ride.is_down());
     }
 
     #[test]

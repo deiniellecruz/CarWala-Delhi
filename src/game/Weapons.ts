@@ -2,14 +2,16 @@ import * as THREE from 'three/webgpu';
 import { carById } from '../cars/catalog';
 import { readPad } from '../input/Input';
 import { S } from '../sim/SimBridge';
+import { GunSounds } from '../audio/GunSounds';
 import { Blast } from './Blast';
+import { Gunfire, type Surface } from './Gunfire';
 import type { Game } from './Game';
 import './weapons.css';
 
 /** Rounds per second (a 12.7 mm-class HMG cycles ~550-650 a minute; the tank's coax a bit faster). */
 const ROF = 9.5, COAX_ROF = 11;
 /** Heat per round, and cooling per second while firing / resting. */
-const HEAT_SHOT = 0.045;
+const HEAT_SHOT = 0.027;
 const COOL_FIRING = 0.12;
 const COOL_REST = 0.34;
 /** Locked out after overheating until the barrel is back under this. */
@@ -17,8 +19,8 @@ const COOL_OK = 0.3;
 const RANGE = 260;
 /** Muzzle in the gun group's frame: the end of the flash hider (see models/gunTruck). */
 const MUZZLE = new THREE.Vector3(0, 0.02, 1.34);
-const TRACER_SPEED = 330;
-const TRACER_LEN = 12;
+/** One round in this many is a tracer. */
+const TRACER_EVERY = 3;
 // RB: the gun takes it over from gear-up. On the tank LB is the coax (not gear-down) and D-pad right the missile.
 const PAD_FIRE = 5, PAD_COAX = 4, PAD_MISSILE = 15;
 
@@ -27,11 +29,6 @@ const RELOAD_SHELL = 4, RELOAD_MISSILE = 6;
 const SHELL_SPEED = 150, MISSILE_SPEED0 = 38, MISSILE_SPEED = 105;
 const BLAST_R = 9;
 const SHELLS = 4;
-type SoundName = 'shot' | 'cannon' | 'boom' | 'whoosh';
-const SYNTH: Record<SoundName, (ctx: AudioContext) => AudioBuffer> = {
-  shot: (c) => gunshot(c), cannon: (c) => cannonShot(c), boom: (c) => explosionSound(c), whoosh: (c) => whooshSound(c),
-};
-const TRUCK_SOUNDS: SoundName[] = ['shot'], TANK_SOUNDS: SoundName[] = ['shot', 'cannon', 'boom', 'whoosh'];
 /** Turret traverse and gun elevation rates (rad/s) and elevation limits (rad). */
 const TRAVERSE = 1.15, ELEVATE = 0.5, GUN_MIN = -0.14, GUN_MAX = 0.33;
 /** Where the tank's gun rests: the shell meets the road ~45 m out. */
@@ -41,8 +38,6 @@ const PIVOT_RATE = 0.6;
 /** Mouse aim: radians per pixel. */
 const MOUSE_YAW = 0.0034, MOUSE_PITCH = 0.0011;
 
-const TRACERS = 32;
-const SPARKS = 120;
 const CASINGS = 32;
 const WRECKS = 4;
 
@@ -121,25 +116,17 @@ interface Shell { on: boolean; missile: boolean; x: number; y: number; z: number
  */
 export class Weapons {
   readonly fx = new Blast();
+  readonly fire: Gunfire;
   readonly targets = new Set<GunTarget>();
 
   private root = new THREE.Group();
-  private tracers: THREE.InstancedMesh;
-  private sparks: THREE.InstancedMesh;
   private casings: THREE.InstancedMesh;
-  private flash: THREE.Mesh;
   private shellMesh: THREE.InstancedMesh;
   private missileMesh: THREE.InstancedMesh;
   // Pools: flat arrays, no allocation per shot.
-  private tr = new Float32Array(TRACERS * 8); // x y z dx dy dz dist head (head < 0: free)
-  private trNext = 0;
-  private sp = new Float32Array(SPARKS * 7); // x y z vx vy vz life
-  private spNext = 0;
   private cs = new Float32Array(CASINGS * 9); // x y z vx vy vz age spin ground
   private csNext = 0;
   /** Something in that pool is alive (else its loop and upload are skipped). */
-  private trLive = false;
-  private spLive = false;
   private csLive = false;
   private live = 0;
   private compiled = 0;
@@ -160,8 +147,9 @@ export class Weapons {
   private overheated = false;
   private fireT = 0;
   private kick = 0;
-  private flashT = 0;
-  private flashAt: THREE.Object3D | null = null;
+  /** Seconds since the last round, and to the next wisp off a hot barrel. */
+  private sinceShot = 9;
+  private wispT = 0;
   private scareT = 0;
   private honkT = 0;
   private hits = new WeakMap<object, { n: number; t: number }>();
@@ -194,10 +182,9 @@ export class Weapons {
   private lastPad: boolean | null = null;
   private lastKind: string | null = null;
 
-  private ctx: AudioContext | null = null;
-  private out: AudioNode | null = null;
-  private gain: GainNode | null = null;
-  private bufs: Partial<Record<SoundName, AudioBuffer>> = {};
+  /** Where sound goes, once it runs. */
+  private audio: { ctx: AudioContext | null; out: AudioNode | null } = { ctx: null, out: null };
+  readonly sounds: GunSounds;
   private motor: { osc: OscillatorNode; osc2: OscillatorNode; whine: GainNode; tracks: AudioBufferSourceNode; clatter: GainNode } | null = null;
 
   private m = new THREE.Matrix4();
@@ -226,11 +213,6 @@ export class Weapons {
     };
     game.rig.overhang = (x, z) => game.world.awningOver(x, z);
     this.root.name = 'gunfire';
-    const glow = (r: number, g: number, b: number) =>
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: true });
-    const tracerGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.tracers = new THREE.InstancedMesh(tracerGeo, glow(5, 2.6, 0.9), TRACERS);
-    this.sparks = new THREE.InstancedMesh(new THREE.BoxGeometry(0.025, 0.025, 1), glow(4, 2.4, 0.9), SPARKS);
     this.casings = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.011, 0.011, 0.1, 6).rotateX(Math.PI / 2),
       new THREE.MeshStandardMaterial({ color: 0xc8963c, metalness: 1, roughness: 0.32 }),
@@ -238,9 +220,9 @@ export class Weapons {
     );
     this.shellMesh = new THREE.InstancedMesh(shellGeometry(), new THREE.MeshStandardMaterial({ color: 0x8d7a4a, metalness: 0.6, roughness: 0.4, emissive: 0xff7a22, emissiveIntensity: 0.6 }), SHELLS);
     this.missileMesh = new THREE.InstancedMesh(missileGeometry(), new THREE.MeshStandardMaterial({ color: 0xd8d6cc, metalness: 0.2, roughness: 0.5, side: THREE.DoubleSide }), SHELLS);
-    this.flash = new THREE.Mesh(flashGeometry(), glow(6, 3.6, 1.3));
-    (this.flash.material as THREE.Material).side = THREE.DoubleSide;
-    for (const im of [this.tracers, this.sparks, this.casings, this.shellMesh, this.missileMesh]) {
+    this.fire = new Gunfire(this.fx);
+    this.sounds = new GunSounds(this.audio, game.camera);
+    for (const im of [this.casings, this.shellMesh, this.missileMesh]) {
       im.frustumCulled = false;
       im.castShadow = im.receiveShadow = false;
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -248,13 +230,10 @@ export class Weapons {
       for (let i = 0; i < im.count; i++) im.setMatrixAt(i, this.zero);
       this.root.add(im);
     }
-    this.flash.frustumCulled = false;
-    this.flash.scale.setScalar(0.0001);
-    this.root.add(this.flash, this.fx.root);
+    this.root.add(this.fire.root, this.fx.root);
     // The car's exhaust and damage smoke are drawn with these too.
     game.skid.fx = this.fx;
     game.car.puff = (...a) => this.fx.puff(...a);
-    for (let i = 0; i < TRACERS; i++) this.tr[i * 8 + 7] = -1;
     for (let i = 0; i < CASINGS; i++) this.cs[i * 9 + 6] = 99;
     game.scene.add(this.root);
 
@@ -329,8 +308,8 @@ export class Weapons {
     const start = game.audio.onStart;
     game.audio.onStart = (ctx, out) => {
       start(ctx, out);
-      this.ctx = ctx;
-      this.out = out;
+      this.audio.ctx = ctx;
+      this.audio.out = out;
     };
     game.hooks.frame.push((dt) => this.update(dt));
   }
@@ -386,7 +365,7 @@ export class Weapons {
       this.reload = this.heat = 0;
       this.overheated = false;
     }
-    if (kind) this.prepare();
+    if (kind) this.sounds.prepare();
     const quiet = g.paused || g.indoors || g.minimap.bigOpen || this.prog?.state === 'countdown' || document.body.classList.contains('in-menu');
     const armed = !!kind && !quiet && !!this.findGun();
     if (armed !== this.armed) {
@@ -403,7 +382,7 @@ export class Weapons {
       this.edge = 0;
       g.rig.aimYaw = 0;
     }
-    if (kind || this.live || this.flying || this.fx.live) {
+    if (kind || this.live || this.fire.live || this.flying || this.fx.live) {
       const pad = g.input.usingGamepad ? readPad() : null;
       if (armed) this.steerAim(dt, pad);
       if (kind === 'tank') this.tank(dt, pad);
@@ -534,6 +513,7 @@ export class Weapons {
     this.reload = this.reloadFor = missile ? RELOAD_MISSILE : RELOAD_SHELL;
     const ground = this.ground();
     this.fx.cannon(o.x, o.y, o.z, d.x, d.y, d.z, ground);
+    this.fire.flash(o, d, missile ? 2.2 : 4.6, ground);
     this.recoil = 0.42;
     // Muzzle poked into a wall or a car: it goes off right there.
     this.v.setFromMatrixPosition(gun.matrixWorld);
@@ -548,8 +528,8 @@ export class Weapons {
     g.sim.applyCarImpulse(-d.x * J, 0, -d.z * J, c[S.pos], c[S.pos + 1] + 0.25 + 1.25 * along * along, c[S.pos + 2]);
     g.rig.shake = Math.max(g.rig.shake, 0.75);
     g.haptics.impact(9);
-    this.play('cannon', 1, missile ? 0.86 : 0.96 + Math.random() * 0.08, 0);
-    if (missile) this.play('whoosh', 0.7, 1, 0);
+    this.sounds.play(missile ? 'missile' : 'cannon', o.x, o.y, o.z);
+    g.audio.duck(missile ? 0.5 : 0.9, 0.3);
     this.scare(o.x, o.z, 38);
     g.traffic.playerHonk(o.x, o.z, d.x, d.z);
   }
@@ -638,7 +618,7 @@ export class Weapons {
     this.count.blasts++;
     this.fx.explosion(x, y, z, nx, ny, nz, ground, k);
     const dc = Math.hypot(cam.x - x, cam.y - y, cam.z - z);
-    this.play('boom', Math.min(1, 1.25 / (1 + dc / 45)), 0.92 + Math.random() * 0.14, dc);
+    this.sounds.play('boom', x, y, z);
     g.rig.shake = Math.max(g.rig.shake, 1.1 * k * Math.max(0, 1 - dc / 120));
     // A burst high on a wall doesn't reach the street under it as hard.
     const reach = Math.max(r * 0.35, Math.sqrt(Math.max(0, r * r - Math.max(0, y - ground - 1) ** 2)));
@@ -738,7 +718,7 @@ export class Weapons {
         this.crunchT = this.now;
         g.audio.crash(Math.min(9, 2 + sp * 0.6));
         g.rig.shake = Math.max(g.rig.shake, 0.18);
-        this.impact(px + fx * P.hl + fz * lx * 0.6, a.y + 0.7, pz + fz * P.hl - fx * lx * 0.6, dirx, 0.4, dirz, true);
+        this.impact(px + fx * P.hl + fz * lx * 0.6, a.y + 0.7, pz + fz * P.hl - fx * lx * 0.6, dirx, 0.4, dirz, 'metal');
       }
     }
   }
@@ -1068,42 +1048,66 @@ export class Weapons {
     const c = this.count;
     c.rounds++;
     const h = this.trace(o, d, RANGE, !byPlayer, skip);
-    this.addTracer(o, d, h.t);
+    const tracer = byPlayer ? c.rounds % TRACER_EVERY === 0 : Math.random() < 0.4, k = byPlayer ? 1 : 0.45;
+    if (tracer) this.fire.tracer(o, d, h.t, undefined, byPlayer ? 1 : 0.6);
+    if (!byPlayer) this.whip(o, d, h.t);
     if (h.kind === 'ped' && h.ped) {
       const hd = Math.hypot(d.x, d.z) || 1, p = h.ped, standing = p.stagger <= 0;
       c.ped++;
       this.fx.bodyHit(h.x, h.y, h.z, d.x, d.y, d.z);
       this.game.crowd.shot(p, d.x / hd, d.z / hd, h.solid);
       if (h.solid || !standing) c.pedDown++;
-      this.behind(h, d);
+      this.behind(h, d, k);
     } else if (h.kind === 'target' && h.target) {
       const hd = Math.hypot(d.x, d.z) || 1;
       c.target++;
       this.fx.bodyHit(h.x, h.y, h.z, d.x, d.y, d.z);
       h.target.hit(d.x / hd, d.z / hd, h.solid, byPlayer);
-      this.behind(h, d);
+      this.behind(h, d, k);
     } else if (h.kind === 'agent' && h.agent) {
       c.agent++;
-      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, true);
+      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, 'metal', k);
       if (byPlayer) this.hitAgent(h.agent, h.x, h.z, d);
       else this.game.traffic.shove(h.agent, d.x * 1.2, d.z * 1.2, h.x, h.z);
     } else if (h.kind === 'post' && h.post) {
       c.post++;
-      this.impact(h.x, h.y, h.z, h.nx, 0, h.nz, h.post.kind !== 'tree');
+      this.impact(h.x, h.y, h.z, h.nx, 0, h.nz, h.post.kind === 'tree' ? 'wall' : 'metal', k);
       this.hitPost(h.post, d);
     } else if (h.kind === 'player') {
-      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, true);
+      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, 'metal', k);
     } else if (h.kind === 'world') {
       c.world++;
-      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, false);
+      this.impact(h.x, h.y, h.z, h.nx, h.ny, h.nz, h.ny > 0.7 ? 'ground' : 'wall', k);
+      if (tracer) this.glance(h, d);
     }
     return h;
   }
 
   /** The round goes on through: dust off the wall or road behind the person it hit. */
-  private behind(h: GunHit, d: THREE.Vector3) {
+  private behind(h: GunHit, d: THREE.Vector3, k: number) {
     const t = this.game.sim.raycast(h.x + d.x * 0.6, h.y + d.y * 0.6, h.z + d.z * 0.6, d.x, d.y, d.z, 40, this.normal);
-    if (t >= 0) this.impact(h.x + d.x * (0.6 + t), h.y + d.y * (0.6 + t), h.z + d.z * (0.6 + t), this.normal.x, this.normal.y, this.normal.z, false);
+    if (t >= 0) this.impact(h.x + d.x * (0.6 + t), h.y + d.y * (0.6 + t), h.z + d.z * (0.6 + t), this.normal.x, this.normal.y, this.normal.z, this.normal.y > 0.7 ? 'ground' : 'wall', k);
+  }
+
+  /** A tracer meeting a hard surface at a shallow angle skips off it, slower and wild. */
+  private glance(h: GunHit, d: THREE.Vector3) {
+    const into = d.x * h.nx + d.y * h.ny + d.z * h.nz;
+    if (into < -0.5 || Math.random() < 0.35) return;
+    const o = this.v.set(h.x + h.nx * 0.05, h.y + h.ny * 0.05, h.z + h.nz * 0.05);
+    const r = this.v2.set(d.x - 2 * into * h.nx, d.y - 2 * into * h.ny, d.z - 2 * into * h.nz);
+    this.jitter(r, 0.22);
+    if (r.x * h.nx + r.y * h.ny + r.z * h.nz < 0.02) return;
+    const t = this.game.sim.raycast(o.x, o.y, o.z, r.x, r.y, r.z, 60);
+    this.fire.tracer(o, r, t < 0 ? 60 : t, 170, 0.8);
+    this.sounds.play('ricochet', h.x, h.y, h.z);
+  }
+
+  /** The crack of a round going past the camera. */
+  private whip(o: THREE.Vector3, d: THREE.Vector3, dist: number) {
+    const c = this.game.camera.position, t = (c.x - o.x) * d.x + (c.y - o.y) * d.y + (c.z - o.z) * d.z;
+    if (t < 4 || t > dist) return;
+    const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t, off = Math.hypot(x - c.x, y - c.y, z - c.z);
+    if (off < 7) this.sounds.play('whip', x, y, z, 1 - off / 9);
   }
 
   /**
@@ -1111,14 +1115,24 @@ export class Weapons {
    * flash, tracer, sound and reactions. `spread` in radians; `skip` is the shooter's own target
    * entry. Returns what it hit (shared object: read it straight away); kind 'player' is the car.
    */
-  shotAt(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, spread = 0.03, skip: GunTarget | null = null, volume = 0.6): GunHit {
+  shotAt(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, spread = 0.03, skip: GunTarget | null = null, gun: 'pistol' | 'katta' = 'pistol'): GunHit {
     const o = this.muzzle.set(ox, oy, oz);
     const d = this.dir.set(tx - ox + 1e-6, ty - oy, tz - oz).normalize();
     this.jitter(d, spread);
-    this.fx.muzzle(ox, oy, oz, d.x, d.y, d.z, 0.55);
-    const cam = this.game.camera.position, dc = Math.hypot(cam.x - ox, cam.y - oy, cam.z - oz);
-    this.play('shot', volume / (1 + dc / 25), 1.25 + Math.random() * 0.2, dc);
+    // A home-made katta spits far more fire and smoke than a pistol.
+    const k = gun === 'katta' ? 0.7 : 0.42;
+    this.fire.flash(o, d, k, oy - 1.4);
+    this.smoke(o, d, k);
+    this.sounds.play(gun, ox, oy, oz);
     return this.round(o, d, false, skip);
+  }
+
+  /** Gun smoke: a quick jet out of the muzzle and a slower haze round it. */
+  private smoke(o: THREE.Vector3, d: THREE.Vector3, k: number) {
+    const v = 7 * k + Math.random() * 5;
+    this.fx.puff(o.x + d.x * 0.3 * k, o.y + d.y * 0.3 * k, o.z + d.z * 0.3 * k, d.x * v + (Math.random() - 0.5), d.y * v + 0.4, d.z * v + (Math.random() - 0.5), 0.5 + Math.random() * 0.4,
+      0.12 * k, (0.7 + Math.random() * 0.5) * k, 0.56, 0.55, 0.53, 0.2, 5, 0.6, 0.55, 0.05);
+    if (Math.random() < 0.5) this.fx.puff(o.x, o.y, o.z, (Math.random() - 0.5) * 1.6, 0.5, (Math.random() - 0.5) * 1.6, 0.9 + Math.random() * 0.6, 0.14 * k, (0.9 + Math.random() * 0.5) * k, 0.6, 0.59, 0.57, 0.1, 2.5, 0.5);
   }
 
   private jitter(d: THREE.Vector3, spread: number) {
@@ -1138,15 +1152,15 @@ export class Weapons {
     // Spread grows as the barrel heats.
     this.jitter(d, 0.003 + this.heat * this.heat * 0.02);
 
-    this.flashT = 0.045;
-    this.flashAt = from;
+    this.sinceShot = 0;
+    this.fire.flash(tank ? this.v.set(0, 0, 0) : this.v.copy(MUZZLE), d, tank ? 0.7 : 1.05, this.ground(), from);
     if (!tank) {
-      this.kick = Math.min(0.06, this.kick + 0.03);
+      this.kick = Math.min(0.075, this.kick + 0.05);
       this.ejectCasing(gun);
     }
-    if (Math.random() < 0.6) this.fx.puff(o.x, o.y, o.z, d.x * 3 + (Math.random() - 0.5), 0.5, d.z * 3 + (Math.random() - 0.5), 0.4 + Math.random() * 0.3, 0.08, 0.5, 0.5, 0.49, 0.47, 0.16, 4, 0.5);
-    this.play('shot', tank ? 0.42 : 0.55, (tank ? 1.18 : 0.93) + Math.random() * 0.14, 0);
-    g.rig.shake = Math.max(g.rig.shake, tank ? 0.015 : 0.035);
+    this.smoke(o, d, tank ? 0.6 : 1);
+    this.sounds.play(tank ? 'coax' : 'hmg', o.x, o.y, o.z, 1, tank ? 1.22 : 1);
+    g.rig.shake = Math.max(g.rig.shake, tank ? 0.02 : 0.055);
     this.heat += HEAT_SHOT * (tank ? 0.6 : 1);
     if (this.heat >= 1) {
       this.heat = 1;
@@ -1279,43 +1293,17 @@ export class Weapons {
 
   // ---------- Effects ----------
 
-  private addTracer(o: THREE.Vector3, d: THREE.Vector3, dist: number) {
-    const i = this.trNext;
-    this.trNext = (i + 1) % TRACERS;
-    const b = i * 8, a = this.tr;
-    a[b] = o.x;
-    a[b + 1] = o.y;
-    a[b + 2] = o.z;
-    a[b + 3] = d.x;
-    a[b + 4] = d.y;
-    a[b + 5] = d.z;
-    a[b + 6] = dist;
-    a[b + 7] = 0;
-    this.trLive = true;
-  }
-
-  /** Sparks off metal, dust off everything, along the surface normal. */
-  impact(x: number, y: number, z: number, nx: number, ny: number, nz: number, metal: boolean) {
-    const n = metal ? 7 : 3;
-    for (let k = 0; k < n; k++) {
-      const i = this.spNext;
-      this.spNext = (i + 1) % SPARKS;
-      const b = i * 7, s = this.sp, sp = 4 + Math.random() * 9;
-      s[b] = x;
-      s[b + 1] = y;
-      s[b + 2] = z;
-      s[b + 3] = (nx + (Math.random() - 0.5) * 1.6) * sp;
-      s[b + 4] = (Math.max(0.2, ny) + Math.random() * 0.8) * sp;
-      s[b + 5] = (nz + (Math.random() - 0.5) * 1.6) * sp;
-      s[b + 6] = 0.18 + Math.random() * 0.25;
-    }
-    this.spLive = true;
-    this.fx.dust(x, y, z, nx, ny, nz, metal ? 0.4 : 0.8);
+  impact(x: number, y: number, z: number, nx: number, ny: number, nz: number, on: Surface, k = 1) {
+    const c = this.game.camera.position, d = Math.hypot(x - c.x, y - c.y, z - c.z);
+    if (d < 180) this.fire.impact(x, y, z, nx, ny, nz, on, k, on === 'ground' ? y : Math.min(y, this.ground()));
+    this.sounds.play(on === 'metal' ? 'metal' : 'dirt', x, y, z, 0.5 + 0.5 * k);
+    if (on === 'metal' && Math.random() < 0.12) this.sounds.play('ricochet', x, y, z);
   }
 
   private ejectCasing(gun: THREE.Object3D) {
     const i = this.csNext;
     this.csNext = (i + 1) % CASINGS;
+    this.csLive = true;
     const b = i * 9, c = this.cs;
     // Out of the right side of the receiver, up and back.
     this.v.set(0.09, 0.02, -0.05).applyMatrix4(gun.matrixWorld);
@@ -1338,67 +1326,16 @@ export class Weapons {
 
   // ---------- Sound ----------
 
-  /** Synthesises the sounds once; false until audio is running. */
-  private ready() {
-    const ctx = this.ctx ?? this.game.audio.ctx;
-    if (!ctx || ctx.state !== 'running') return null;
-    if (!this.gain) {
-      this.gain = ctx.createGain();
-      this.gain.connect(this.out ?? ctx.destination);
-    }
-    this.gain.gain.value = this.out ? 1 : this.game.settings.volume;
-    return ctx;
-  }
-
-  /** One of the sounds, synthesised the first time it is asked for. */
-  private sound(name: SoundName, ctx: AudioContext) {
-    return (this.bufs[name] ??= SYNTH[name](ctx));
-  }
-
-  /** In an armed vehicle: its sounds are made ahead, one per idle moment (they take up to 0.1 s each). */
-  private prepare() {
-    const ctx = this.ctx ?? this.game.audio.ctx;
-    if (this.preparing || !this.kind || !ctx) return;
-    const name = (this.kind === 'tank' ? TANK_SOUNDS : TRUCK_SOUNDS).find((k) => !this.bufs[k]);
-    if (!name) return;
-    this.preparing = true;
-    const make = () => {
-      this.preparing = false;
-      this.sound(name, ctx);
-    };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(make, { timeout: 1500 });
-    else setTimeout(make, 100);
-  }
-  private preparing = false;
-
-  /** Plays a sound `dist` m away: late by the speed of sound, and duller. */
-  private play(name: SoundName, vol: number, rate: number, dist: number) {
-    const ctx = this.ready();
-    if (!ctx || vol < 0.01) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.sound(name, ctx);
-    src.playbackRate.value = rate;
-    const g = ctx.createGain();
-    g.gain.value = vol;
-    if (dist > 15) {
-      const f = ctx.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = Math.max(500, 14000 / (1 + dist / 22));
-      src.connect(f).connect(g).connect(this.gain!);
-    } else src.connect(g).connect(this.gain!);
-    src.start(ctx.currentTime + dist / 343);
-  }
-
   /** The tank's own noises: the turret motor's whine while it turns, track clatter with speed. */
   private motorSound(on: boolean, dt: number) {
     if (!on && !this.motor) return;
-    const ctx = this.ready();
-    if (!ctx) return;
+    const out = this.sounds.out(), ctx = this.audio.ctx;
+    if (!out || !ctx) return;
     if (!this.motor) {
       const whine = ctx.createGain(), clatter = ctx.createGain();
       whine.gain.value = clatter.gain.value = 0;
-      whine.connect(this.gain!);
-      clatter.connect(this.gain!);
+      whine.connect(out);
+      clatter.connect(out);
       const osc = ctx.createOscillator(), osc2 = ctx.createOscillator();
       osc.type = 'triangle';
       osc2.type = 'sawtooth';
@@ -1440,134 +1377,67 @@ export class Weapons {
   private animate(dt: number) {
     this.burnWrecks(dt);
     this.fx.update(dt, this.game.camera, this.game.env.night);
+    this.fire.update(dt, this.game.camera, this.game.env.night);
+    this.wisps(dt);
     // A couple of frames drawn at zero size first, so the start-up compile includes the effects.
     if (this.compiled < 3) {
       this.compiled++;
       return;
     }
-    const m = this.m, q = this.q, sc = this.sc, v = this.v;
-    let live = 0, any = false;
-    if (this.trLive || this.tracers.visible) {
-    // Tracers: a bright streak running from the muzzle to where the round landed.
-    let any = false;
-    for (let i = 0; i < TRACERS; i++) {
-      const b = i * 8, a = this.tr;
-      if (a[b + 7] < 0) {
-        this.tracers.setMatrixAt(i, this.zero);
-        continue;
-      }
-      const head = (a[b + 7] += TRACER_SPEED * dt);
-      const dist = a[b + 6];
-      const s0 = Math.max(0, head - TRACER_LEN), s1 = Math.min(dist, head);
-      if (s0 >= dist) {
-        a[b + 7] = -1;
-        this.tracers.setMatrixAt(i, this.zero);
-        continue;
-      }
-      any = true;
-      const mid = (s0 + s1) / 2;
-      v.set(a[b + 3], a[b + 4], a[b + 5]);
-      q.setFromUnitVectors(this.fwd, v);
-      v.set(a[b] + a[b + 3] * mid, a[b + 1] + a[b + 4] * mid, a[b + 2] + a[b + 5] * mid);
-      m.compose(v, q, sc.set(0.09, 0.09, Math.max(0.05, s1 - s0)));
-      this.tracers.setMatrixAt(i, m);
-    }
-    this.tracers.instanceMatrix.needsUpdate = true;
-    this.tracers.visible = any;
-    live += any ? 1 : 0;
-
-      this.trLive = any;
-    }
-    if (this.spLive || this.sparks.visible) {
-    any = false;
-    for (let i = 0; i < SPARKS; i++) {
-      const b = i * 7, s = this.sp;
-      if (s[b + 6] <= 0) {
-        this.sparks.setMatrixAt(i, this.zero);
-        continue;
-      }
-      any = true;
-      s[b + 6] -= dt;
-      s[b + 4] -= 9.8 * dt;
-      s[b] += s[b + 3] * dt;
-      s[b + 1] += s[b + 4] * dt;
-      s[b + 2] += s[b + 5] * dt;
-      v.set(s[b + 3], s[b + 4], s[b + 5]);
-      const spd = v.length() || 1;
-      v.divideScalar(spd);
-      q.setFromUnitVectors(this.fwd, v);
-      m.compose(this.v2.set(s[b], s[b + 1], s[b + 2]), q, sc.set(1, 1, Math.min(0.5, spd * 0.03)));
-      this.sparks.setMatrixAt(i, s[b + 6] > 0 ? m : this.zero);
-    }
-    this.sparks.instanceMatrix.needsUpdate = true;
-    this.sparks.visible = any;
-    live += any ? 1 : 0;
-
-      this.spLive = any;
-    }
+    const m = this.m, q = this.q, sc = this.sc;
+    let live = 0;
     if (this.csLive || this.casings.visible) {
-    any = false;
-    for (let i = 0; i < CASINGS; i++) {
-      const b = i * 9, c = this.cs;
-      const age = (c[b + 6] += dt);
-      if (age > 2.5) {
-        this.casings.setMatrixAt(i, this.zero);
-        continue;
-      }
-      any = true;
-      if (c[b + 1] > c[b + 8] + 0.01 || c[b + 4] > 0) {
-        c[b + 4] -= 9.8 * dt;
-        c[b] += c[b + 3] * dt;
-        c[b + 1] += c[b + 4] * dt;
-        c[b + 2] += c[b + 5] * dt;
-        if (c[b + 1] < c[b + 8]) {
-          // A tinkle off the road: bounce once or twice, then lie there.
-          c[b + 1] = c[b + 8];
-          c[b + 4] = Math.abs(c[b + 4]) > 1.2 ? -c[b + 4] * 0.3 : 0;
-          c[b + 3] *= 0.4;
-          c[b + 5] *= 0.4;
-          c[b + 7] *= 0.5;
+      let any = false;
+      for (let i = 0; i < CASINGS; i++) {
+        const b = i * 9, c = this.cs;
+        const age = (c[b + 6] += dt);
+        if (age > 2.5) {
+          this.casings.setMatrixAt(i, this.zero);
+          continue;
         }
+        any = true;
+        if (c[b + 1] > c[b + 8] + 0.01 || c[b + 4] > 0) {
+          c[b + 4] -= 9.8 * dt;
+          c[b] += c[b + 3] * dt;
+          c[b + 1] += c[b + 4] * dt;
+          c[b + 2] += c[b + 5] * dt;
+          if (c[b + 1] < c[b + 8]) {
+            // A tinkle off the road: bounce once or twice, then lie there.
+            c[b + 1] = c[b + 8];
+            if (c[b + 4] < -1.2) this.sounds.play('brass', c[b], c[b + 1], c[b + 2], Math.min(1, -c[b + 4] / 4));
+            c[b + 4] = Math.abs(c[b + 4]) > 1.2 ? -c[b + 4] * 0.3 : 0;
+            c[b + 3] *= 0.4;
+            c[b + 5] *= 0.4;
+            c[b + 7] *= 0.5;
+          }
+        }
+        this.eul.set(age * c[b + 7], age * c[b + 7] * 0.6, 0);
+        q.setFromEuler(this.eul);
+        m.compose(this.v2.set(c[b], c[b + 1], c[b + 2]), q, sc.set(1, 1, 1));
+        this.casings.setMatrixAt(i, m);
       }
-      this.eul.set(age * c[b + 7], age * c[b + 7] * 0.6, 0);
-      q.setFromEuler(this.eul);
-      m.compose(this.v2.set(c[b], c[b + 1], c[b + 2]), q, sc.set(1, 1, 1));
-      this.casings.setMatrixAt(i, m);
-    }
-    this.casings.instanceMatrix.needsUpdate = true;
-    this.casings.visible = any;
-    live += any ? 1 : 0;
-
+      this.casings.instanceMatrix.needsUpdate = true;
+      this.casings.visible = any;
+      live += any ? 1 : 0;
       this.csLive = any;
     }
-    // Muzzle flash: a few hundredths of a second, a different size and twist each round.
-    this.flashT -= dt;
-    if (this.flashT > 0 && this.flashAt) {
-      this.flash.visible = true;
-      const from = this.flashAt;
-      from.updateWorldMatrix(true, false);
-      if (this.kind === 'tank') this.v.setFromMatrixPosition(from.matrixWorld);
-      else this.v.copy(MUZZLE).applyMatrix4(from.matrixWorld);
-      from.getWorldQuaternion(this.q);
-      this.q2.setFromAxisAngle(this.fwd, Math.random() * Math.PI);
-      this.flash.position.copy(this.v);
-      this.flash.quaternion.copy(this.q).multiply(this.q2);
-      const s = 1.3 + Math.random() * 0.7;
-      this.flash.scale.set(s, s, s * (0.8 + Math.random() * 0.6));
-      live++;
-    } else this.flash.visible = false;
     this.live = live;
   }
   private eul = new THREE.Euler();
-  private q2 = new THREE.Quaternion();
+
+  /** A hot barrel smokes for a few seconds after a burst. */
+  private wisps(dt: number) {
+    this.sinceShot += dt;
+    if (this.kind !== 'gunTruck' || !this.gun || this.heat < 0.12 || this.sinceShot < 0.12 || (this.wispT -= dt) > 0) return;
+    this.wispT = 0.07;
+    const o = this.v.copy(MUZZLE).applyMatrix4(this.gun.matrixWorld), k = Math.min(1, this.heat * 1.4);
+    this.fx.puff(o.x, o.y, o.z, (Math.random() - 0.5) * 0.25, 0.35 + Math.random() * 0.3, (Math.random() - 0.5) * 0.25, 1.1 + Math.random() * 0.7, 0.05, 0.34 + Math.random() * 0.2, 0.62, 0.61, 0.6, 0.2 * k, 1, 0.5);
+  }
 
   /** The world's origin moved by (dx, dz) (the car drove into the next map). */
   shift(dx: number, dz: number) {
     this.fx.shift(dx, dz);
-    for (let i = 0; i < TRACERS; i++) {
-      this.tr[i * 8] += dx;
-      this.tr[i * 8 + 2] += dz;
-    }
+    this.fire.shift(dx, dz);
     for (let i = 0; i < CASINGS; i++) {
       this.cs[i * 9] += dx;
       this.cs[i * 9 + 2] += dz;
@@ -1582,7 +1452,7 @@ export class Weapons {
 
   /** Effects on screen (for tests and the perf overlay). */
   get active() {
-    return this.live + this.fx.live + this.flying;
+    return this.live + this.fire.live + this.fx.live + this.flying;
   }
 }
 
@@ -1620,63 +1490,6 @@ function slab(o: number, d: number, h: number) {
   return slabT0 <= slabT1;
 }
 
-/** Muzzle flash: a forward cone of flame and two crossed side petals, along +z. */
-function flashGeometry() {
-  const pos: number[] = [];
-  const petal = (ax: number, ay: number) => {
-    // A diamond in the plane of (ax, ay) and z: base at the muzzle, tip 0.45 m out.
-    const w = 0.12;
-    pos.push(0, 0, 0, ax * w, ay * w, 0.12, 0, 0, 0.45);
-    pos.push(0, 0, 0, 0, 0, 0.45, -ax * w, -ay * w, 0.12);
-  };
-  petal(1, 0);
-  petal(0, 1);
-  // Short side jets (a muzzle brake's sideways puff).
-  for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    pos.push(0, 0, 0.02, ax * 0.18, ay * 0.18, 0.06, ax * 0.05 - ay * 0.03, ay * 0.05 + ax * 0.03, 0.1);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.computeVertexNormals();
-  return g;
-}
-
-/**
- * One round of a heavy machine gun, synthesised once: a sharp supersonic crack, a low chesty
- * thump with a falling pitch, and a short street echo.
- */
-function gunshot(ctx: AudioContext) {
-  const sr = ctx.sampleRate, len = Math.floor(sr * 0.55);
-  const buf = ctx.createBuffer(1, len, sr);
-  const out = buf.getChannelData(0);
-  let lp1 = 0, lp2 = 0, hp = 0, prev = 0, phase = 0, peak = 0;
-  for (let i = 0; i < len; i++) {
-    const t = i / sr;
-    const n = Math.random() * 2 - 1;
-    // Crack: bright noise, a few milliseconds.
-    hp = 0.6 * (hp + n - prev);
-    prev = n;
-    const crack = hp * Math.exp(-t / 0.006) * 1.1;
-    // Thump: 130 Hz falling to ~45 Hz.
-    const f = 45 + 85 * Math.exp(-t / 0.03);
-    phase += (2 * Math.PI * f) / sr;
-    const thump = Math.sin(phase) * Math.exp(-t / 0.055) * 0.9;
-    // Body: low-passed noise, then the echo off the buildings.
-    lp1 += (n - lp1) * 0.12;
-    lp2 += (lp1 - lp2) * 0.08;
-    const body = lp1 * Math.exp(-t / 0.04) * 1.4;
-    const echoT = t - 0.07;
-    const echo = echoT > 0 ? lp2 * Math.exp(-echoT / 0.16) * 1.6 : 0;
-    const attack = Math.min(1, t / 0.0006);
-    const v = (crack + thump + body + echo) * attack;
-    out[i] = v;
-    peak = Math.max(peak, Math.abs(v));
-  }
-  const k = 0.9 / (peak || 1);
-  for (let i = 0; i < len; i++) out[i] *= k;
-  return buf;
-}
-
 /** A 120 mm round in flight, along +z. */
 function shellGeometry() {
   return new THREE.LatheGeometry([[0, -0.3], [0.06, -0.3], [0.06, 0.1], [0.045, 0.25], [0.02, 0.4], [0, 0.45]].map(([x, y]) => new THREE.Vector2(x, y)), 12).rotateX(Math.PI / 2);
@@ -1709,51 +1522,6 @@ function synth(ctx: AudioContext, len: number, f: (t: number, n: number) => numb
   }
   for (let i = 0; i < N; i++) out[i] *= 0.92 / (peak || 1);
   return buf;
-}
-
-/** The 120 mm firing: a crack that hurts, a chest-deep thump, a roar rolling down the street. */
-function cannonShot(ctx: AudioContext) {
-  let hp = 0, prev = 0, a = 0, b = 0, c = 0, ph = 0;
-  const sr = ctx.sampleRate;
-  return synth(ctx, 2.6, (t, n) => {
-    hp = 0.7 * (hp + n - prev);
-    prev = n;
-    ph += (2 * Math.PI * (30 + 75 * Math.exp(-t / 0.05))) / sr;
-    a += (n - a) * 0.16;
-    b += (a - b) * 0.05;
-    c += (n - c) * 0.012;
-    const echo = (d: number, k: number) => (t > d ? Math.exp(-(t - d) / 0.35) * k : 0);
-    return hp * Math.exp(-t / 0.012) * 2.4 + Math.sin(ph) * Math.exp(-t / 0.2) * 2.2 + a * Math.exp(-t / 0.09) * 3 + b * 5 * (Math.exp(-t / 0.4) + echo(0.18, 0.7) + echo(0.42, 0.45)) + c * 7 * Math.exp(-t / 0.75);
-  });
-}
-
-/** A high-explosive burst: longer and lower than the gun, with debris coming down after it. */
-function explosionSound(ctx: AudioContext) {
-  let a = 0, b = 0, c = 0, ph = 0, bit = 0, hp = 0, prev = 0;
-  const sr = ctx.sampleRate;
-  return synth(ctx, 3.4, (t, n) => {
-    ph += (2 * Math.PI * (24 + 58 * Math.exp(-t / 0.09))) / sr;
-    a += (n - a) * 0.09;
-    b += (a - b) * 0.04;
-    c += (n - c) * 0.008;
-    hp = 0.6 * (hp + n - prev);
-    prev = n;
-    // Rubble: sparse ticks from half a second on.
-    if (t > 0.45 && Math.random() < 26 / sr) bit = 0.4 * Math.exp(-(t - 0.45) / 0.9);
-    bit *= 0.9975;
-    return hp * Math.exp(-t / 0.02) * 1.2 + Math.sin(ph) * Math.exp(-t / 0.38) * 2.6 + a * 3.4 * Math.exp(-t / 0.22) + b * 6 * Math.exp(-t / 0.75) + c * 9 * Math.exp(-t / 1.1) + hp * bit;
-  });
-}
-
-/** A missile's motor lighting and going away. */
-function whooshSound(ctx: AudioContext) {
-  let a = 0, b = 0;
-  return synth(ctx, 1.7, (t, n) => {
-    const k = 0.05 + 0.3 * Math.exp(-t / 0.5);
-    a += (n - a) * k;
-    b += (a - b) * 0.02;
-    return (a - b) * 2.4 * Math.min(1, t / 0.08) * Math.exp(-t / 0.55);
-  });
 }
 
 /** One second of track noise at ~7 m/s: links slapping down, squeaking pins, a low rumble. Loops. */

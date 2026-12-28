@@ -1,0 +1,220 @@
+/* Circuit race menus: the lobby, the vehicle picker and the results, on the shared shell (.ui-* in
+ * style.css) and the garage's plates (garage.css). Loaded with the race, not with the game. */
+
+.menu[data-screen='race'] { place-items: center; }
+/* The picker stands in the workshop: nothing between the player and the car. */
+.menu[data-screen='race'][data-view='car'] { padding: 0; background: none; }
+.menu[data-screen='race'][data-view='car']::before { display: none; }
+
+.ui-panel.rc-wide { --ui-w: min(1180px, 100%); }
+.rc-wide .ui-body { padding-bottom: 16px; }
+.rc-code { gap: 10px; margin-left: auto; text-transform: none; letter-spacing: 0.02em; }
+.rc-code b { font: 800 19px/1 var(--ui-font); letter-spacing: 0.14em; color: var(--t-sun1); }
+.rc-code span:first-child { color: var(--ui-dim); }
+.rc-code span:last-child { min-width: 84px; padding-left: 10px; border-left: 1px solid var(--ui-line); }
+.rc-code + .ui-close { margin-left: 0; }
+
+.rc-lobby { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(290px, 1.05fr) minmax(360px, 1.35fr); gap: 0 28px; min-height: 0; }
+.rc-col { display: flex; flex-direction: column; min-width: 0; }
+.rc-col .ui-group { margin: 0 0 8px; }
+.rc-col .ui-group:not(:first-child) { display: flex; justify-content: space-between; margin-top: 16px; }
+.rc-count { font: 600 13px/1 var(--ui-font); letter-spacing: 0; text-transform: none; color: var(--ui-dim); font-variant-numeric: tabular-nums; }
+
+/* The circuit */
+.rc-map-box { aspect-ratio: 330 / 212; }
+.rc-map { display: block; width: 100%; height: 100%; overflow: visible; }
+.rc-map path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.rc-map .edge { stroke: rgba(0, 0, 0, 0.6); stroke-width: 9; }
+.rc-map .pit-edge { stroke: rgba(0, 0, 0, 0.6); stroke-width: 8; }
+.rc-map .pit { stroke: #35e07f; stroke-width: 3.5; }
+.rc-map path.way { fill: #35e07f; stroke: #0c0b0e; stroke-width: 1.6; paint-order: stroke; }
+.rc-map .sign rect { fill: #35e07f; }
+.rc-map .s1 { stroke: #ff5d57; stroke-width: 4; }
+.rc-map .s2 { stroke: #45a6ff; stroke-width: 4; }
+.rc-map .s3 { stroke: #ffd23a; stroke-width: 4; }
+.rc-map .line { stroke: #fff; stroke-width: 3; }
+.rc-map text { font: 700 11.5px var(--ui-font); fill: var(--ui-text); text-anchor: middle; }
+.rc-map .sign text { font-weight: 800; font-size: 12px; fill: #06170d; }
+.rc-facts { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; margin: 10px 0 0; padding: 12px 0; border-block: 1px solid var(--ui-line); }
+.rc-facts dt { font: 600 13px/1 var(--ui-font); color: var(--ui-faint); }
+.rc-facts dd { margin: 5px 0 0; font: 800 19px/1 var(--ui-font); color: #fff; font-variant-numeric: tabular-nums; }
+.ui-panel .rc-sky { display: flex; align-items: center; gap: 10px; margin-top: 12px; font: 600 15px/1.3 var(--ui-font); color: var(--ui-text); }
+.rc-sky span { flex: none; display: grid; color: var(--t-sun1); }
+.rc-sky svg { width: 26px; height: 26px; }
+
+/* The rules: one line each, turned with the arrows (left and right keys, D-pad, or a click). */
+.rc-rules { display: flex; flex-direction: column; }
+.rc-rule { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 4px 0 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); cursor: pointer; transition: background-color 100ms ease-out; }
+.rc-rule-l { font: 600 15px/1 var(--ui-font); color: var(--ui-dim); }
+.rc-rule-v { display: grid; grid-template-columns: 30px minmax(104px, auto) 30px; align-items: center; }
+.rc-rule-v b { font: 700 16px/1 var(--ui-font); text-align: center; color: #fff; font-variant-numeric: tabular-nums; }
+.rc-rule-v i { display: grid; place-items: center; height: 30px; color: var(--ui-faint); border-radius: 4px; cursor: pointer; }
+.rc-rule-v i:hover { color: var(--t-ink); background: var(--t-rim); }
+.rc-rule-v svg { width: 16px; height: 16px; stroke-width: 2.4; }
+.rc-rule:hover, .rc-rule:focus-visible { background: rgba(255, 255, 255, 0.07); }
+.rc-rule:focus-visible .rc-rule-v i:not(:hover), .rc-rule:hover .rc-rule-v i:not(:hover) { color: var(--t-rim); }
+.rc-rule.off .rc-rule-v b { color: var(--ui-faint); font-weight: 600; }
+.rc-rule.off i, .rc-rule.ro i { visibility: hidden; }
+.rc-rule.ro, .rc-rule.off { cursor: default; }
+.ui-panel .rc-hint, .rc-hint { min-height: 40px; margin: 10px 0 0; padding: 0 10px; font: 500 14.5px/1.35 var(--ui-font); color: var(--ui-dim); }
+
+/* Your car and its first set of tyres */
+.rc-mycar { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; align-items: center; gap: 14px; width: 100%; padding: 10px 14px 10px 12px; color: #fff; text-align: left; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px 6px 0 0; cursor: pointer; transition: background-color 120ms ease-out, border-color 120ms ease-out; }
+.rc-mycar:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.36); }
+.rc-mycar-art { height: 40px; }
+.rc-mycar-art svg { display: block; width: 100%; height: 100%; }
+.rc-mycar-t { display: grid; gap: 4px; min-width: 0; }
+.rc-mycar b { overflow: hidden; font: 800 18px/1.3 var(--ui-font); white-space: nowrap; text-overflow: ellipsis; }
+.rc-mycar small { font: 600 13.5px/1 var(--ui-font); color: var(--t-rim); }
+.rc-no { display: inline-grid; place-items: center; min-width: 28px; height: 21px; padding: 0 4px; font: 800 15px/1 var(--ui-font); border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22); font-variant-numeric: tabular-nums; text-shadow: none; }
+.rc-mycar .rc-no { min-width: 38px; height: 28px; font-size: 19px; }
+.rc-ty { display: block; }
+.rc-ty svg { display: block; width: 100%; height: 100%; }
+.rc-tyres { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid rgba(255, 255, 255, 0.12); border-top: 0; border-radius: 0 0 6px 6px; overflow: hidden; }
+.rc-tyres button { position: relative; display: grid; justify-items: center; gap: 4px; padding: 8px 2px 8px; font: 600 13.5px/1 var(--ui-font); color: var(--ui-dim); background: rgba(0, 0, 0, 0.22); border: 0; cursor: pointer; transition: background-color 120ms ease-out, color 120ms ease-out; }
+.rc-tyres .rc-ty { width: 32px; height: 32px; }
+.rc-tyres button:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.rc-tyres button.on { color: var(--t-ink); background: var(--t-rim); font-weight: 800; }
+.rc-tyres button:focus-visible, body.pad-nav .rc-tyres button:focus { outline-offset: -3px; }
+.rc-tyres em { position: absolute; top: 5px; right: 6px; font: 800 11.5px/1 var(--ui-font); font-style: normal; color: var(--ui-good); }
+.rc-tyres button.on em { color: var(--t-ink); }
+
+/* The grid */
+.rc-grid { display: flex; flex-direction: column; }
+.rc-racer { display: grid; grid-template-columns: auto minmax(60px, auto) minmax(0, 1fr) auto auto auto auto; align-items: center; gap: 10px; min-height: 27px; padding: 0 8px 0 0; font: 600 14.5px/1 var(--ui-font); }
+.rc-racer b { font-weight: 700; color: #fff; }
+.rc-racer.bot b { font-weight: 600; color: var(--ui-text); }
+.rc-racer.me { background: color-mix(in srgb, var(--t-rim) 16%, transparent); }
+.rc-racer-car { overflow: hidden; line-height: 1.35; color: var(--ui-faint); white-space: nowrap; text-overflow: ellipsis; }
+.rc-dot { width: 13px; height: 13px; border: 3px solid; border-radius: 50%; background: #0c0d0f; }
+.rc-st { min-width: 30px; text-align: right; font-size: 13.5px; color: var(--ui-faint); }
+.rc-st.ok { color: var(--ui-good); }
+.rc-st.host { color: var(--t-rim); }
+.rc-pts { color: var(--t-sun1); font-variant-numeric: tabular-nums; }
+.rc-kick { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--ui-faint); background: none; border: 0; border-radius: 3px; cursor: pointer; }
+.rc-kick svg { width: 14px; height: 14px; }
+.rc-kick:hover { color: #fff; background: #b3261a; }
+.rc-chat { display: grid; gap: 6px; margin-top: 10px; }
+.rc-chat-log { min-height: 20px; font: 500 14px/1.4 var(--ui-font); color: var(--ui-dim); user-select: text; }
+.rc-chat-log b { color: #fff; }
+
+.rc-in, .rc-chat-in { min-width: 0; width: 100%; height: 42px; padding: 0 12px; font: 600 16px/1 var(--ui-font); color: #fff; caret-color: var(--t-rim); background: rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px; }
+.rc-chat-in { height: 34px; font-size: 14.5px; }
+.rc-in::placeholder, .rc-chat-in::placeholder { color: rgba(246, 243, 236, 0.62); }
+.rc-in:focus, .rc-chat-in:focus { outline: none; border-color: var(--t-rim); }
+.rc-in-code { font: 800 21px/1 var(--ui-font); letter-spacing: 0.2em; text-transform: uppercase; }
+.rc-in-code::placeholder { font: 600 16px/1 var(--ui-font); letter-spacing: 0; text-transform: none; }
+.rc-join { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.rc-name { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; padding-top: 14px; font: 600 15px/1 var(--ui-font); color: var(--ui-dim); border-top: 1px solid var(--ui-line); }
+.ui-panel .rc-err { padding: 10px 14px; color: #ffd2c9; background: rgba(216, 56, 46, 0.24); border-radius: 4px; }
+.rc-err:empty { display: none; }
+
+.rc-go { min-width: 260px; min-height: 48px; margin-left: auto; font-size: 20px; font-variant-numeric: tabular-nums; }
+.rc-go.done { color: #06240f; background: var(--ui-good); box-shadow: none; }
+.rc-wide .ui-foot { min-height: 72px; }
+body.pad-nav .rc-wide .ui-prompts { order: -1; margin-left: 0; }
+
+/* ---- The vehicle picker, in the garage's workshop ---- */
+.rc-garage { position: fixed; }
+.rc-garage .gx-head { justify-content: space-between; }
+.rc-garage .rc-pick { grid-template-columns: 330px 1fr 372px; grid-template-rows: minmax(0, 1fr) auto; padding-bottom: 14px; }
+.rc-garage .rc-pick > .car-detail { grid-column: 1; align-self: start; max-height: 100%; overflow-y: auto; }
+.rc-garage .car-name { font-size: 34px; }
+.rc-full { font: 600 15px/1 var(--ui-font); color: var(--ws-good); }
+.rc-lab { font: 700 14px/1 var(--ui-font); color: var(--ws-dim); }
+.rc-paints { display: grid; grid-template-columns: repeat(9, 1fr); gap: 6px; margin-top: -4px; }
+.rc-paints > * { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); cursor: pointer; }
+.rc-paints > *:hover { box-shadow: inset 0 0 0 2px #fff; }
+.rc-paints > .on { box-shadow: inset 0 0 0 2px var(--ws-ink), 0 0 0 3px var(--ws-yellow); }
+.rc-paints .mix { overflow: hidden; background: conic-gradient(#ff3b3b, #ffd21f, #39ff14, #18e1ff, #7c4dff, #ff2bd6, #ff3b3b); }
+.rc-paints .mix input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.rc-paints .mix:focus-within { outline: 3px solid var(--t-sun1); outline-offset: 2px; }
+.rc-numrow { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--ws-line); }
+.rc-numrow .rc-rule-v { grid-template-columns: 34px 56px 34px; }
+.rc-numrow .rc-rule-v b { font: 800 26px/1 var(--ui-font); }
+.rc-numrow .rc-rule-v i { height: 34px; background: rgba(255, 255, 255, 0.07); }
+
+.rc-tyre-card { grid-column: 3; align-self: start; max-height: 100%; overflow-y: auto; }
+.rc-forecast { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-bottom: 1px solid var(--ws-line); }
+.rc-forecast > div { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 8px; padding: 11px 12px; }
+.rc-forecast > div + div { border-left: 1px solid var(--ws-line); }
+.rc-forecast small { grid-column: 1 / -1; font: 600 13px/1.1 var(--ui-font); color: var(--ws-dim); }
+.rc-forecast span { color: var(--ws-yellow); }
+.rc-forecast svg { display: block; width: 22px; height: 22px; }
+.rc-forecast b { font: 700 15px/1.05 var(--ui-font); }
+.rc-tyre-list { display: flex; flex-direction: column; }
+.rc-tyre-list button { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 58px; padding: 6px 14px 6px 12px; color: #fff; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--ws-line); cursor: pointer; transition: background-color 100ms ease-out; }
+.rc-tyre-list button:last-child { border-bottom: 0; border-radius: 0 0 6px 6px; }
+.rc-tyre-list .rc-ty { width: 42px; height: 42px; }
+.rc-tyre-list button:hover { background: rgba(255, 255, 255, 0.07); }
+.rc-tyre-list button:focus-visible, body.pad-nav .rc-tyre-list button:focus { outline-offset: -3px; }
+.rc-tyre-t, .rc-tyre-n { display: grid; gap: 4px; }
+.rc-tyre-t b { display: flex; align-items: center; gap: 8px; font: 700 18px/1 var(--ui-font); }
+.rc-tyre-t em { padding: 3px 6px; font: 700 12.5px/1 var(--ui-font); font-style: normal; color: #0b2a12; background: var(--ws-good); border-radius: 3px; }
+.rc-tyre-t small, .rc-tyre-n small { font: 600 13.5px/1.1 var(--ui-font); color: var(--ws-dim); }
+.rc-tyre-n { justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
+.rc-tyre-n b { font: 700 16px/1 var(--ui-font); }
+.rc-tyre-list .wrong .rc-tyre-t small { color: var(--ws-bad); }
+.rc-tyre-list button.on { color: var(--ws-ink); background: var(--ws-yellow); }
+.rc-tyre-list button.on small { color: rgba(18, 17, 14, 0.78); }
+.rc-tyre-list button.on em { color: var(--ws-yellow); background: var(--ws-ink); }
+
+.rc-railhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.rc-railhead .rc-hint { min-height: 0; margin: 0; color: var(--ws-text); }
+.rc-done { min-width: 170px; }
+.rc-garage .car-card { flex-basis: 158px; min-height: 100px; padding: 9px 10px; }
+.rc-garage .car-card:disabled { cursor: default; }
+/* A name in full, on two lines if it needs them; the kind of vehicle is what the tabs are for. */
+.rc-garage .cc-name { font-size: 14px; line-height: 1.15; letter-spacing: 0.02em; white-space: normal; text-overflow: clip; }
+.rc-garage .cc-name { grid-row: span 2; align-self: center; }
+.rc-garage .cc-art { height: 36px; margin-bottom: 3px; }
+
+/* ---- Results: the podium, then the table ---- */
+.rc-results { --ui-w: min(980px, 100%); }
+.rc-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 190px)); justify-content: center; align-items: end; gap: 6px; }
+.rc-step { display: grid; justify-items: center; text-align: center; }
+.rc-step-art { width: 112px; height: 38px; margin-bottom: 4px; }
+.rc-step-art svg { display: block; width: 100%; height: 100%; }
+.rc-step b { max-width: 100%; overflow: hidden; font: 800 19px/1.3 var(--ui-font); color: #fff; white-space: nowrap; text-overflow: ellipsis; }
+.rc-step.me b { color: var(--t-rim); }
+.rc-step small { margin: 3px 0 6px; font: 600 14px/1 var(--ui-font); color: var(--ui-dim); font-variant-numeric: tabular-nums; }
+.rc-block { display: grid; place-items: center; width: 100%; font: 800 30px/1 var(--ui-font); color: var(--t-ink); }
+.p1 .rc-block { height: 62px; font-size: 40px; background: #f5c542; }
+.p2 .rc-block { height: 46px; background: #c0c6cc; }
+.p3 .rc-block { height: 36px; background: #c27c43; }
+.rc-table { display: grid; grid-template-columns: 26px 34px minmax(80px, 1.1fr) minmax(90px, 1.5fr) repeat(4, auto); }
+.rc-tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 14px; align-items: center; min-height: 31px; padding: 0 12px; font: 600 15px/1 var(--ui-font); color: var(--ui-text); font-variant-numeric: tabular-nums; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.rc-tr.head { min-height: 26px; font-size: 13.5px; color: var(--ui-faint); }
+.rc-tr .n { text-align: right; white-space: nowrap; }
+.rc-tr .n em { margin-left: 8px; font-size: 13px; font-style: normal; color: #ffb38a; }
+.rc-tr b, .rc-tr .car { overflow: hidden; font-weight: 700; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
+.rc-tr .car { font-weight: 600; color: var(--ui-dim); }
+.rc-tr .pos { font-weight: 800; }
+.rc-tr.me { background: color-mix(in srgb, var(--t-rim) 18%, transparent); }
+.rc-tr.dnf { color: var(--ui-faint); }
+.rc-tr .best { color: #cf8bff; font-weight: 700; }
+.ui-panel .rc-wait { margin-right: auto; font-size: 15px; color: var(--ui-text); }
+
+/* ---- Small laptop windows ---- */
+@media (max-height: 790px) {
+  .rc-wide .ui-body, .rc-results .ui-body { padding-block: 12px 10px; }
+  .rc-wide .ui-foot { min-height: 62px; padding-block: 7px; }
+  .rc-rule { min-height: 33px; }
+  .rc-racer { min-height: 25px; }
+  .rc-col .ui-group:not(:first-child) { margin-top: 12px; }
+  .rc-garage .gx-head { padding: 10px 22px 6px; }
+  .rc-garage .rc-pick { padding-inline: 22px; grid-template-columns: 310px 1fr 356px; }
+  .rc-tyre-list button { min-height: 51px; }
+  .rc-tyre-list .rc-ty { width: 38px; height: 38px; }
+  .rc-tr { min-height: 28px; }
+}
+@media (max-width: 1000px) {
+  .rc-lobby { grid-template-columns: 1fr 1fr; gap: 18px 24px; }
+  .rc-col:last-child { grid-column: 1 / -1; order: -1; }
+  .rc-garage .rc-pick { grid-template-columns: minmax(0, 270px) 1fr minmax(0, 310px); }
+}
+@media (max-width: 700px) {
+  .rc-lobby { grid-template-columns: 1fr; }
+  .rc-table { grid-template-columns: 22px 34px 1fr auto auto; }
+  .rc-tr > :nth-child(4), .rc-tr > :nth-child(7), .rc-tr > :nth-child(6) { display: none; }
+}

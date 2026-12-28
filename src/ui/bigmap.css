@@ -201,6 +201,17 @@
 .bigmap-tools button:hover, .bigmap-tools button:focus-visible { color: #0b0d12; background: #fff; outline: none; }
 .bigmap-tools button[hidden] { display: none; }
 .bigmap-tools svg { width: 20px; height: 20px; }
+.bigmap-tools .bigmap-dice { display: flex; align-items: center; gap: 8px; width: auto; padding: 0 12px 0 9px; font: 700 15px/1 var(--ui-font); white-space: nowrap; }
+.bigmap-dice svg { width: 24px; height: 24px; }
+.bigmap-dice.rolling svg { animation: dice-roll 0.36s linear infinite; }
+@keyframes dice-roll { 50% { transform: translateY(-7px) rotate(180deg); } to { transform: rotate(360deg); } }
+/* Where the dice sends you. */
+.bigmap-lucky { position: absolute; top: 50%; left: 50%; z-index: 3; display: flex; flex-direction: column; gap: 6px; padding: 18px 26px; text-align: center; color: #fff; background: rgba(4, 6, 10, 0.95); border-radius: 6px; pointer-events: none; transform: translate(-50%, calc(-100% - 40px)); animation: lucky-in 0.2s ease-out; }
+.bigmap-lucky i { font: 600 14px/1 var(--ui-font); font-style: normal; color: #c3cad2; }
+.bigmap-lucky b { font: 800 28px/1.1 var(--ui-font); }
+.bigmap-lucky span { font: 600 16px/1.3 var(--ui-font); color: #ffdf94; }
+@keyframes lucky-in { from { opacity: 0; scale: 0.92; } }
+@media (prefers-reduced-motion: reduce) { .bigmap-dice.rolling svg, .bigmap-lucky { animation: none; } }
 .bigmap-hint { position: absolute; right: 20px; bottom: 14px; display: flex; gap: 16px; padding: 6px 10px; font: 600 15px/1 var(--ui-font); white-space: nowrap; color: #fff; background: var(--ink); border-radius: 4px; pointer-events: none; }
 .bigmap-hint:empty { display: none; }
 .bigmap-hint kbd { margin-right: 6px; }
@@ -242,6 +253,7 @@
   .bigmap-head span { display: none; }
   .bigmap-head em { margin-left: auto; }
   .bigmap-tools { bottom: calc(40vh + 12px); right: 12px; }
+  .bigmap-dice span { display: none; }
 }
 /* Sized for a finger. */
 .touch-ui :is(.bm-area, .bm-row, .bm-more, .bm-find, .bm-acts button, .bigmap-legend button) { min-height: 44px; }

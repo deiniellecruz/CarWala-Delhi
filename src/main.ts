@@ -140,8 +140,6 @@ async function testTrack(renderer: THREE.WebGPURenderer, backend: 'WebGPU' | 'We
       if (a.perf) perf.toggle();
       if (a.tuning) tuning.toggle();
       if (a.preset) hud.toast(`Preset: ${tuning.nextPreset()}`);
-      if (a.shiftUp) sim.shift(1);
-      if (a.shiftDown) sim.shift(-1);
       sim.setInput(input.throttle, input.brake, input.steer, input.handbrake);
     },
     step: () => sim.step(),

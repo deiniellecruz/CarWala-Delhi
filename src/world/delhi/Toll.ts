@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import type { SimBridge } from '../../sim/SimBridge';
-import type { RoadGate } from '../../city/Traffic';
+import type { RoadGate } from '../../city/trafficTypes';
 import type { Game } from '../../game/Game';
 import { carById } from '../../cars/catalog';
 import type { Edge, RoadGraph } from './RoadGraph';

@@ -2,6 +2,7 @@
  * Runtime copy of the map's road graph (from `world.json`): nearest-road
  * lookups, A* routing for the GPS, and lane geometry for traffic.
  */
+import { Shallows } from '../../env/Shallows.ts';
 
 export interface RawEdge {
   a: number;
@@ -102,6 +103,8 @@ export class RoadGraph {
   readonly places: WorldJson['places'];
   readonly rails: RawRail[];
   readonly stations: NonNullable<WorldJson['stations']>;
+  /** The water, for everybody but the player's car. */
+  readonly shallows = new Shallows();
   readonly buildingCounts: Uint8Array;
   readonly buildingHeights: Uint8Array;
   /** Quarter-metre x, z pairs. */

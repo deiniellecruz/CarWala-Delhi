@@ -21,12 +21,15 @@ The city is built from OpenStreetMap: Old Delhi's bazaars, the Yamuna and its gh
 | <img src="docs/images/game/india-gate.webp" alt="A supercar in front of India Gate at dusk" width="420"> | **A real city.** Streets, buildings and monuments stand where they stand in Delhi. The Red Fort, Jama Masjid, India Gate, Humayun's Tomb, Jantar Mantar and more are modelled one by one. |
 | <img src="docs/images/game/airport-plane.webp" alt="A hatchback beside an airliner at the airport" width="420"> | **An airport you can drive around.** Park next to an airliner on the apron among fuel trucks and baggage carts, or drive past the taxis at Terminal 3. |
 | <img src="docs/images/game/runway-run.webp" alt="A speed run on the runway at 177 km/h" width="420"> | **A runway to find your top speed.** The board times 0-100, 0-200 and the quarter mile, and keeps your top speed. |
-| <img src="docs/images/game/race.webp" alt="A street race against rivals" width="420"> | **Races and jobs.** Sprints, circuits, time trials, checkpoint rushes, deliveries and old-film Omni kidnappings (grab the builder, shake off his black Fortuner), 90 events in all, against computer rivals on Easy, Medium or Hard, or against the clock. Rivals have names and driving styles: they defend, use nitro and crack under pressure. Tuck in behind one for a slipstream. |
+| <img src="docs/images/game/race.webp" alt="A street race against rivals" width="420"> | **Races and events.** Sprints, circuits, time trials, checkpoint rushes, deliveries and old-film Omni kidnappings (grab the builder, shake off his black Fortuner), and gang chases where you and your mates run a black Fortuner off the road, 96 events in all, against computer rivals on Easy, Medium or Hard, or against the clock. Rivals have names and driving styles: they defend, use nitro and crack under pressure. Tuck in behind one for a slipstream. |
+| <img src="docs/images/game/circuit.webp" alt="The grid at Buddh International Circuit" width="420"> | **A real race circuit.** All 5.1 km of Buddh International Circuit, a mode of its own beside the city. Up to ten cars, any vehicle, tyres that heat up and wear out, pit stops, changing weather, and crashes that take the bonnet off. Alone against computer drivers or with friends. |
 | <img src="docs/images/game/garage.webp" alt="The garage with a sports coupe on show" width="420"> | **22 vehicles and a garage.** From an auto rickshaw to a tank. Tune the engine and tyres, then change paint, wheels, livery, spoilers, stance, tint, underglow, horn and number plate. |
 | <img src="docs/images/game/driver-seat.webp" alt="The view from the driver's seat" width="420"> | **A driver's seat in every one of them.** Live dials, a working mirror, hands on the wheel, and wipers when it rains. |
 | <img src="docs/images/game/rain.webp" alt="A supercar in the rain at night in Chandni Chowk" width="420"> | **Day, night and weather.** The sun sets, the shops light up and the roads turn wet and slippery in the rain. It can also haze over, fog up or blow dust. Off the road, tyres raise dust and leave tracks, or throw mud when it rains. |
-| <img src="docs/images/game/chandni-chowk.webp" alt="Driving through Chandni Chowk with the game's display on" width="420"> | **Traffic that behaves like traffic.** It overtakes, honks, squeezes through and makes way when you horn. People, cows and street dogs share the road, toll plazas take their fee, and the barriers come down when a train is due. On the footpath people greet each other, haggle, queue for chai, take selfies and help someone up. Drive into a lake and the water splashes, ripples and slows the car. |
-| <img src="docs/images/game/tank.webp" alt="The tank on the lawns by the Red Fort" width="420"> | **And some trouble.** Armed gangs on foot and in black SUVs, a gun truck, and a tank that flattens cars. |
+| <img src="docs/images/game/chandni-chowk.webp" alt="Driving through Chandni Chowk with the game's display on" width="420"> | **Traffic that behaves like traffic.** It overtakes, honks, squeezes through and makes way when you horn. People, cows and street dogs share the road, toll plazas take their fee, and the barriers come down when a train is due. They have 620 things to shout at you in Hindi, and don't repeat themselves. On the footpath people greet each other, haggle, queue for chai, take selfies, ask the way and help someone up. They thank you for letting them cross, hold their ears if you lean on the horn, and crowd round a car worth a photo. |
+| | **Water you can play in.** Cars float, skim along on their own bow wave with nitro, and skip off the surface after a jump. A long run on the water pays by the metre. |
+| | **A dice for when you can't decide.** Roll it on the big map and it takes you somewhere worth seeing: a monument, a ghat, the runway, a stunt ramp. |
+| <img src="docs/images/game/tank.webp" alt="The tank on the lawns by the Red Fort" width="420"> | **And some trouble.** Armed gangs on foot and in black SUVs, who also chase and shoot at each other, a gun truck with a heavy machine gun, and a tank that flattens cars and fires its cannon. Flashes light the road, bullets ricochet and leave holes, brass bounces on the tarmac, and the guns are real recordings. |
 
 ## The models: free to look at, easy to reuse
 
@@ -62,6 +65,20 @@ There are also planes, trains, animals and garage parts. Vehicle names are parod
 
 Some races are worth a look for the place alone: laps of Terminal 3, a drag race on the airport runway, and long runs on the Ring Road and NH-48.
 
+### Circuit races
+
+Buddh International Circuit is not on the city map. Open it from the title menu, or as **Circuit race** when you play online.
+
+- **The room:** 1 to 20 laps, up to ten cars, computer drivers of three levels in the empty places. Cars can crash into each other or pass through as ghosts. Damage is full, light or off: crashes and fire make a car slower and harder to hold, but it always drives. The host picks the time of day and the weather, which can change in mid-race.
+- **Your car:** any of the 22 vehicles. All are at full tune, so you choose only the paint, the number and the tyres.
+- **Tyres:** soft is quick and short-lived, hard is slow and lasts, medium lies between. Intermediates are for a damp track and wets for standing water. They need heat to grip, lose it when they overheat, but never burst.
+- **Driving help:** on **Easy**, the default, the car slows down for corners and for cars ahead, helps you turn and keeps you on the road. Arrows on the road show the way: green to go, amber to ease off, red to brake. **Brakes only** leaves the steering to you, **Off** leaves you everything. Change it in the race lobby or in Settings.
+- **Pit stops:** press <kbd>P</kbd> to stop on this lap. On Easy the car then drives in by itself; otherwise follow the green lane. Choose the next set on the way with <kbd>1</kbd> to <kbd>5</kbd> or <kbd>Q</kbd> <kbd>E</kbd>. The crew changes the wheels and repairs the car.
+- **Rules:** jump starts, track limits, pit lane speed and flags all count, as time penalties.
+- **Mirror:** on by default; <kbd>G</kbd> switches it off and on.
+- **Off the track:** grass and gravel slow you down, but you can always drive out. <kbd>R</kbd> puts you back on the track.
+- **Lost the page?** Load it again within 45 seconds and your car is still there, with the same tyres and damage.
+
 ## Controls
 
 | Action | Keyboard | Controller |
@@ -72,12 +89,11 @@ Some races are worth a look for the place alone: laps of Terminal 3, a drag race
 | Nitro (standard on the GR86, Mustang, Huracán and F1 car; other cars fit it in the garage) | <kbd>Shift</kbd> | B |
 | Horn | <kbd>H</kbd> | L3 |
 | Look back | <kbd>B</kbd> | R3 |
+| Mirror, in circuit races | <kbd>G</kbd> | D-pad down |
 | Change camera | <kbd>C</kbd> | X |
-| Gear down, gear up | <kbd>Q</kbd> <kbd>E</kbd> | LB, RB |
-| Manual or automatic gearbox | <kbd>G</kbd> | D-pad down |
 | Driving assists: Arcade, Simulation, Drift | <kbd>P</kbd> | |
 | Put the car back on the road | <kbd>R</kbd> | Y |
-| Map: click to set a route or travel | <kbd>Tab</kbd> | View |
+| Map: click to set a route or travel, <kbd>R</kbd> to roll the dice | <kbd>Tab</kbd> | View |
 | Garage | <kbd>V</kbd> | D-pad left |
 | Start an event, use the metro | <kbd>Enter</kbd> or <kbd>F</kbd> | D-pad up |
 | Fire (gun truck and tank) | Left mouse button or <kbd>X</kbd> | RB |
@@ -85,7 +101,7 @@ Some races are worth a look for the place alone: laps of Terminal 3, a drag race
 | Pause | <kbd>Esc</kbd> | Menu |
 | Controls card, mute, performance figures | <kbd>F1</kbd>, <kbd>M</kbd>, <kbd>F3</kbd> | |
 
-The driving keys can be changed under Pause → Controls.
+Gears change by themselves. The driving keys can be changed under Pause → Controls.
 
 ## Run it yourself
 
@@ -105,6 +121,7 @@ Open http://localhost:5180. The first start compiles the physics. The city is al
 | `npm run build` | The same, then type-check and write the finished game to `dist/` |
 | `npm run build:web` | Type-check and build from the physics and maps already in the repository; no Rust needed |
 | `npm test` | Physics tests, server tests, and a check of the built WebAssembly |
+| `npm run check` | The game's own checks: crowds, traffic, water and maps, without a screen |
 | `npm run typecheck` | TypeScript only |
 | `npm run server` | Start the multiplayer server |
 
@@ -131,7 +148,7 @@ flowchart LR
 - **The vehicles** are generated by code from measured side profiles, which is why they can also be exported as clean models.
 - **Saves** stay in your browser.
 
-The long version, with the reasoning, is in [docs/ENGINEERING.md](docs/ENGINEERING.md). [PLAN.md](PLAN.md) tracks what is built and what is not.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is a guide to the code; the long version, with the reasoning, is in [docs/ENGINEERING.md](docs/ENGINEERING.md). [PLAN.md](PLAN.md) tracks what is built and what is not.
 
 ### Where things are
 
@@ -143,7 +160,7 @@ The long version, with the reasoning, is in [docs/ENGINEERING.md](docs/ENGINEERI
 | `scripts/map/` | OpenStreetMap to map tiles |
 | `scripts/cars/`, `scripts/traffic/`, `scripts/people/` | Build the vehicles and people |
 | `scripts/models/` | Export every model as `.glb`, with its picture |
-| `data/osm/` | The OpenStreetMap extracts the city is built from |
+| `data/osm/` | The OpenStreetMap extracts the city and the circuit are built from |
 | `public/` | What the game downloads: maps, meshes, sounds, fonts |
 | `models/` | The exported models. Not part of the game's build |
 | `docs/` | Model catalogue, engineering notes, pictures |
@@ -179,7 +196,7 @@ If it still feels slow, choose Medium or Low under Pause → Settings → Graphi
 
 ## Multiplayer server
 
-Rooms for up to 16 drivers, races with a shared start, leaderboards with ghosts, and checks that turn away impossible lap times.
+Free roam rooms for up to 16 drivers and circuit races for up to 10, races with a shared start, leaderboards with ghosts, and checks that turn away impossible lap times.
 
 ```bash
 npm run server
@@ -191,14 +208,9 @@ A copy of the game built without a server hides the online menu. [DEPLOY.md](DEP
 
 ## Contributing
 
-Bug reports, fixes, new vehicles and new neighbourhoods are welcome.
+Bug reports, fixes, new vehicles and new neighbourhoods are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, good first changes and the few house rules, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows how the code fits together. You don't need Rust to work on the game itself.
 
-1. Open an issue first for anything large.
-2. Run `npm run typecheck` and `npm test` before you send a pull request.
-3. For anything drawn on screen, compare the frame rate before and after (<kbd>F3</kbd>) and say what you measured. A change that looks better but runs slower needs a good reason.
-4. No real logos, and keep to parody names.
-
-Adding a car starts with its spec: see [scripts/cars/README.md](scripts/cars/README.md).
+Before you send a pull request, run `npm run typecheck` and `npm run check`. For anything drawn on screen, compare the frame rate before and after (<kbd>F3</kbd>) and say what you measured.
 
 ## Credits and licences
 
@@ -213,7 +225,7 @@ These parts come from others and keep their own terms:
 
 | Part | Source | Terms |
 | --- | --- | --- |
-| Map data (`data/osm`, `public/maps`) | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | Open Database License (ODbL) |
+| Map data (`data/osm`, `public/maps`, `public/circuits`) | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | Open Database License (ODbL) |
 | Hindi voices (`public/voices`, `public/voicepack`) | Made with the Piper voices Pratham and Priyamvada, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) | CC BY-NC-SA 4.0: **non-commercial use only**, shared under the same terms |
 | People (`public/people.bin`, `models/people`) | Bodies, clothes, hair and skins based on [MakeHuman](https://github.com/makehumancommunity/makehuman) community assets | CC0 |
 | Sound effects | Freesound recordings, listed in [public/audio/CREDITS.md](public/audio/CREDITS.md) | CC0 |

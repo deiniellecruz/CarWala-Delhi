@@ -4,6 +4,7 @@
 //! client and natively on the future multiplayer server.
 
 pub mod params;
+pub mod race;
 pub mod ride;
 pub mod sim;
 pub mod tire;

@@ -23,13 +23,16 @@ export interface Settings {
   vibration: number;
   /** Driving preset: 0 Arcade, 1 Simulation, 2 Drift. */
   preset: number;
-  manual: boolean;
   /** In-game minutes per real second. */
   timeScale: number;
   weather: WeatherKind | 'cycle';
   trafficDensity: number;
   crowdDensity: number;
   showPerf: boolean;
+  /** The rear-view mirror at the top of the picture in circuit races. */
+  raceMirror: boolean;
+  /** Circuit races: `full` brakes for the bends and helps steer, `brakes` only brakes, `off` leaves it all to the player. */
+  raceHelp: 'full' | 'brakes' | 'off';
   /** Custom key bindings: action → key codes. */
   keys: Record<string, string[]>;
   playerName: string;
@@ -63,7 +66,7 @@ export interface SaveData {
 
 export const defaultSettings = (): Settings => ({
   quality: 'ultra', dynamicRes: true, antialias: 'sharp', volume: 0.8, music: 0.5, streetTalk: 'gaali', subtitles: true, onlineVoices: true, colorblind: false, vibration: 0.7,
-  preset: 0, manual: false, timeScale: 1, weather: 'cycle', trafficDensity: 1, crowdDensity: 1, showPerf: false, keys: {},
+  preset: 0, timeScale: 1, weather: 'cycle', trafficDensity: 1, crowdDensity: 1, showPerf: false, raceMirror: true, raceHelp: 'full', keys: {},
   playerName: '',
 });
 

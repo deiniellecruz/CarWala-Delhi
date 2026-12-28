@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import type { SimBridge } from '../../sim/SimBridge';
-import { PAST_BOOM, type RoadGate, type Traffic } from '../../city/Traffic';
+import type { Traffic } from '../../city/Traffic';
+import { PAST_BOOM, type RoadGate } from '../../city/trafficTypes';
 import type { Edge, RoadGraph } from './RoadGraph';
 import { NOTICE, type Line, type Rail } from './Rail';
 

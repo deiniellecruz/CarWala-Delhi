@@ -102,13 +102,6 @@ export class Blast {
     this.puff(x, y, z, -dx * 0.6, 0.3, -dz * 0.6, 0.5, 0.12, 0.5, 0.5, 0.46, 0.4, 0.3, 3, 0.1);
   }
 
-  /** A gun going off at (x, y, z) towards d: flame and a wisp of smoke; scale 1 for a machine gun. */
-  muzzle(x: number, y: number, z: number, dx: number, dy: number, dz: number, scale = 1) {
-    this.flare(x + dx * 0.2 * scale, y + dy * 0.2 * scale, z + dz * 0.2 * scale, 0.05, 1.5 * scale, 3.2, 1.8, 0.7, 0.8);
-    this.puff(x + dx * 0.25 * scale, y + dy * 0.25 * scale, z + dz * 0.25 * scale, dx * 2.5 * scale, dy * 2.5 * scale + 0.2, dz * 2.5 * scale, 0.35 + Math.random() * 0.2,
-      0.12 * scale, 0.55 * scale, 0.5, 0.5, 0.5, 0.2, 4, 0.5);
-  }
-
   /** A tank gun's blast: a tongue of fire, side jets, a rolling smoke bank and dust off the road. */
   cannon(x: number, y: number, z: number, dx: number, dy: number, dz: number, ground: number) {
     this.flare(x + dx, y + dy, z + dz, 0.14, 11, 5, 2.8, 1.1, 0.9);

@@ -117,6 +117,7 @@ export function nitroSpec(level: number) {
  * Applies a car model and its upgrades to the simulation: body size and
  * wheel layout first (that rebuilds the chassis), then every parameter.
  */
+/** True if the car in the physics is a new one (another model or ride height), dropped in from just above the road. */
 export function applyCar(sim: SimBridge, def: CarDef, owned: OwnedCar, drivingPreset = 0) {
   const u = owned.upgrades;
   const ride = owned.look.ride - [0, 0.01, 0.03, 0.045][u.suspension];
@@ -124,7 +125,7 @@ export function applyCar(sim: SimBridge, def: CarDef, owned: OwnedCar, drivingPr
   // Two- and three-wheelers: their own wheel layout, balance and limits in the sim (ride.rs).
   const ride_kind = def.style === 'bike' ? 1 : def.style === 'auto' ? 2 : 0;
   sim.setParamByKey('ride_kind', ride_kind);
-  sim.setCarDims({
+  const fresh = sim.setCarDims({
     half: [def.width / 2 - 0.08, 0.32, def.length / 2 - 0.12],
     wbFront: wb * def.frontBias,
     wbRear: wb * (1 - def.frontBias),
@@ -159,4 +160,5 @@ export function applyCar(sim: SimBridge, def: CarDef, owned: OwnedCar, drivingPr
   p.mass = (p.mass ?? 1200) * [1, 0.96, 0.91, 0.85][u.weight];
   if (owned.compound >= 0) p.compound = owned.compound;
   for (const [k, v] of Object.entries(p)) sim.setParamByKey(k, v);
+  return fresh;
 }

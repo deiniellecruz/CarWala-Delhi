@@ -56,9 +56,9 @@ body.armed.coaching:not(.touch-ui) .subtitle { bottom: 150px; }
 
 /* A narrow window (half a laptop screen): the button list shrinks to icons and hints go above the radar. */
 @media (max-width: 700px) {
-  body:not(.touch-ui) .gearbox :is(span, kbd) { display: none; }
-  body:not(.touch-ui) .gearbox { width: auto; align-items: flex-end; justify-items: end; }
-  body:not(.touch-ui) .gearbox button { width: 44px; justify-content: center; grid-template-columns: 1fr; }
+  body:not(.touch-ui) .hud-buttons :is(span, kbd) { display: none; }
+  body:not(.touch-ui) .hud-buttons { width: auto; align-items: flex-end; justify-items: end; }
+  body:not(.touch-ui) .hud-buttons button { width: 44px; justify-content: center; grid-template-columns: 1fr; }
   body:not(.touch-ui) .wp-hud { bottom: auto; top: 128px; width: min(300px, calc(100vw - 32px)); }
   body:not(.touch-ui) .coach { bottom: auto; top: 72px; }
   body:not(.touch-ui) .coach-body { font-size: 16px; }

@@ -9,6 +9,7 @@ import {
 } from 'three/tsl';
 import { airFog, airlight, airU } from './Air';
 import { cloudTexture } from './clouds';
+import type { TrackWeather } from '../race/types';
 
 export type WeatherKind = 'clear' | 'haze' | 'dust' | 'rain' | 'fog';
 export const WEATHER_KINDS: WeatherKind[] = ['clear', 'haze', 'dust', 'rain', 'fog'];
@@ -44,6 +45,7 @@ const WEATHER: Record<WeatherKind, WeatherDef> = {
 };
 
 const PALE = c(0xdfe8f5), NIGHT_SKY = new THREE.Color(0.2, 0.25, 0.42), NIGHT_STREET = new THREE.Color(0.13, 0.09, 0.06);
+const FLOOD = new THREE.Vector3(0.35, 0.85, 0.25).normalize();
 const GOLD = c(0xf0a066), DUSK = c(0x6a5a8c), MIDNIGHT = c(0x03060f), SUNSET = c(0xffb27c);
 
 /** Old Delhi. */
@@ -74,6 +76,8 @@ export class Environment {
   puddles = 0;
   /** The player's car: its ground height relative to its position (set by the game; for splashes and spray). */
   carGround = -0.45;
+  /** In a seat without a windscreen (F1 car, motorcycle), looking through a visor: set by race/fx. */
+  openSeat = false;
   /** Under a roof (the garage studio): no rain falls. */
   indoors = false;
   readonly sunDir = new THREE.Vector3(0, 1, 0);
@@ -274,12 +278,49 @@ export class Environment {
     return out;
   }
 
+  /**
+   * On a race circuit sky, rain and water follow the race's own weather, number by number and at once
+   * (it changes slowly by itself). null: back to `state.weather`.
+   */
+  follow(w: TrackWeather | null) {
+    if (!w && this.track) {
+      this.mist = this.lensExtra = 0;
+      this.applyWeatherInstant();
+    }
+    this.track = w;
+  }
+  private track: TrackWeather | null = null;
+  /** Spray hanging in the air between the camera and the cars ahead 0..1, and water thrown on to the lens by them (race/fx sets both). */
+  mist = 0;
+  lensExtra = 0;
+  /** Under the circuit's floodlights 0..1: how bright its night is. */
+  floodlit = 0;
+  /** The race's weather in the city's terms. */
+  private trackDef: WeatherDef = { ...WEATHER.clear, tint: new THREE.Color(), zenith: new THREE.Color() };
+  private fromTrack(w: TrackWeather) {
+    const o = this.trackDef, a = WEATHER.clear, b = WEATHER.rain, grey = Math.min(1, w.cloud * w.cloud * 0.75 + w.rain * 0.7), wet = Math.min(1, w.rain * 1.4);
+    const m = (x: number, y: number, k: number) => x + (y - x) * k;
+    o.near = m(m(a.near, b.near, wet), 3, this.mist);
+    o.far = m(a.far, 900, wet);
+    // (Open country: one sees further through rain than down a street, until the cars ahead fill the air.)
+    o.depth = Math.pow(m(1500, 800, grey), 1 - wet) * Math.pow(300, wet);
+    o.depth = Math.pow(o.depth, 1 - this.mist) * Math.pow(20, this.mist);
+    o.tint.copy(a.tint).lerp(b.tint, grey);
+    o.zenith.copy(a.zenith).lerp(b.zenith, grey);
+    o.clouds = m(0.18, 1, w.cloud);
+    o.sun = m(a.sun, b.sun, grey);
+    o.skyFog = m(a.skyFog, b.skyFog, wet);
+    o.rain = w.rain;
+    o.wet = Math.min(1, w.water / 0.35);
+    return o;
+  }
+
   update(dt: number, focus: THREE.Vector3, camera: THREE.Camera) {
     const s = this.state;
     s.hours = (s.hours + (dt * s.timeScale) / 60) % 24;
-    // Blend weather over ~15 s.
-    const t = WEATHER[s.weather];
-    const k = 1 - Math.exp(-dt / 5);
+    // Blend weather over ~15 s (the race's own is a blend already).
+    const race = this.track, t = race ? this.fromTrack(race) : WEATHER[s.weather];
+    const k = race ? 1 : 1 - Math.exp(-dt / 5);
     const cw = this.cur;
     cw.near += (t.near - cw.near) * k;
     cw.far += (t.far - cw.far) * k;
@@ -294,13 +335,17 @@ export class Environment {
     // Roads soak up fast and dry slowly; puddles fill later and dry last.
     this.wetness += (t.wet - this.wetness) * (t.wet > this.wetness ? k * 1.5 : k * 0.15);
     this.puddles += (this.wetness - this.puddles) * (this.wetness > this.puddles ? k * 0.35 : k * 0.12);
+    if (race) {
+      this.wetness = t.wet;
+      this.puddles = Math.min(1, race.water / 2.6);
+    }
     // Gusts and lulls: a downpour comes and goes in waves.
     this.clock += dt;
     const ck = this.clock;
     const gust = 0.72 + 0.18 * Math.sin(ck * 0.071) + 0.1 * Math.sin(ck * 0.23 + 1.3);
-    this.rainNow = this.rain * gust;
+    this.rainNow = race ? race.rain : this.rain * gust;
     this.windAngle += dt * 0.02 * Math.sin(ck * 0.05);
-    const ws = (1.5 + 2.5 * this.rain) * (0.6 + 0.4 * Math.sin(ck * 0.37) * Math.sin(ck * 0.11));
+    const ws = (race ? race.wind : 1.5 + 2.5 * this.rain) * (0.6 + 0.4 * Math.sin(ck * 0.37) * Math.sin(ck * 0.11));
     this.wind.set(Math.cos(this.windAngle) * ws, 0, Math.sin(this.windAngle) * ws);
 
     const sun = this.solar(s.hours, this.sunDir);
@@ -346,11 +391,22 @@ export class Environment {
       this.sun.color.setRGB(0.55, 0.65, 0.9);
     }
     const lightDir = sunUp > 0.05 ? sun : this.tmpVec.set(-sun.x, Math.max(0.35, -sun.y), -sun.z).normalize();
+    // Floodlights: broad white light from high up, in place of the moon.
+    const flood = sunUp < 0.05 ? this.floodlit * this.night : 0;
+    if (flood > 0) {
+      this.sun.color.lerp(this.tmpColor.setRGB(1, 0.97, 0.9), flood);
+      this.sun.intensity += 2.4 * flood;
+      lightDir.lerp(FLOOD, flood).normalize();
+    }
     this.aimShadow(focus, camera, lightDir);
     // A city's night isn't black: blue from the sky, a little sodium orange back from the streets.
     this.hemi.color.copy(horizon).lerp(PALE, 0.4 * day).lerp(NIGHT_SKY, this.night);
     this.hemi.groundColor.setRGB(0.42, 0.36, 0.3).multiplyScalar(0.3 + 0.7 * day).lerp(NIGHT_STREET, this.night);
     this.hemi.intensity = 0.25 + this.night * 0.75 + 0.8 * day * (0.6 + 0.4 * cw.sun) + (1 - cw.sun) * 0.35 * day + this.flash * 2.2;
+    if (flood > 0) {
+      this.hemi.color.lerp(this.tmpColor.setRGB(0.75, 0.8, 0.9), flood);
+      this.hemi.groundColor.lerp(this.tmpColor.setRGB(0.35, 0.34, 0.32), flood);
+    }
     if (this.flash > 0.01) this.hemi.color.lerp(this.tmpColor.setRGB(0.8, 0.85, 1), this.flash);
     this.renderer.toneMappingExposure = 1.0 + this.night * 0.55;
 
@@ -431,7 +487,11 @@ export class Environment {
     // Lens drops: chase cameras only (the bonnet cams sit behind the windscreen), fewer at
     // speed as the air blows them off.
     const chase = THREE.MathUtils.smoothstep(camera.position.distanceTo(focus), 2.6, 3.6);
-    wetU.lens.value = this.indoors ? 0 : falling * chase * (1 - Math.min(0.75, speed / 45));
+    // (An open cockpit or a rider's visor gets them too: there the wind drives them back, see Post.lensDrops.)
+    const visor = this.openSeat ? 1 : 0, wetLens = Math.max(falling, Math.min(1, this.lensExtra));
+    wetU.thrown.value = this.indoors ? 0 : this.lensExtra;
+    wetU.visor.value = visor * THREE.MathUtils.smoothstep(speed, 6, 40);
+    wetU.lens.value = this.indoors ? 0 : wetLens * Math.max(chase, visor) * (1 - Math.min(visor ? 0.35 : 0.75 - 0.4 * Math.min(1, this.lensExtra), speed / 45));
 
     const ground = focus.y + this.carGround;
     this.headPos.copy(focus).addScaledVector(this.carFwd, 2).setY(ground + 0.7);
@@ -454,7 +514,7 @@ export class Environment {
       carPos: focus,
       carVel: this.carVel,
       carFwd: this.carFwd,
-      spray: this.indoors ? 0 : this.wetness * THREE.MathUtils.smoothstep(speed, 7, 26),
+      spray: this.indoors || this.track ? 0 : this.wetness * THREE.MathUtils.smoothstep(speed, 7, 26),
     });
   }
 
@@ -494,7 +554,7 @@ export class Environment {
   /** Re-renders the reflection environment when the sky has changed enough. */
   private updateEnvMap(dt: number) {
     this.envTimer -= dt;
-    const weatherKey = WEATHER_KINDS.indexOf(this.state.weather);
+    const r = this.track, weatherKey = r ? 100 + Math.round(r.cloud * 5) * 10 + Math.round(r.rain * 5) : WEATHER_KINDS.indexOf(this.state.weather);
     const moved = this.sunDir.angleTo(this.lastEnvSun) > 0.05;
     if (this.envTimer > 0 || (!moved && weatherKey === this.lastEnvWeather && this.envTarget)) return;
     this.envTimer = 2;
@@ -517,6 +577,7 @@ export class Environment {
 
   /** Light intensity multiplier for lamps (street lights, headlights). */
   get lampsOn() {
+    if (this.track) return this.night > 0.35 || this.track.rain > 0.12;
     return this.night > 0.35 || this.state.weather === 'fog' || this.state.weather === 'rain' || this.state.weather === 'dust';
   }
 }

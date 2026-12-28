@@ -1,0 +1,24 @@
+name: Something is wrong
+description: A bug, a glitch, or a place on the map that looks off
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes:
+      label: How can we see it too?
+      description: Which car, where on the map (the name at the top of the screen), and what you did. A picture helps.
+    validations: { required: true }
+  - type: input
+    id: machine
+    attributes:
+      label: Browser, computer and graphics card
+      placeholder: Chrome 140, Windows 11, GTX 1650
+  - type: input
+    id: fps
+    attributes:
+      label: If it is slow, the frame rate F3 shows and your picture quality

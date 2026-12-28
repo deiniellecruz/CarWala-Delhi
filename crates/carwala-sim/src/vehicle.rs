@@ -10,6 +10,7 @@
 //! input means "turn right", which is a negative rotation about +Y. Wheel
 //! spin ω > 0 rolls the car forward.
 
+use crate::race::{Race, Tune, WheelRun};
 use crate::ride::{self, Ride, RideInput, RideState};
 use crate::tire::{combined_force, Compound, Surface, TireSpec};
 use rapier3d::prelude::*;
@@ -41,7 +42,7 @@ const STEP_TAKEUP: f32 = 45.0;
 pub struct DriverInput {
     /// 0..1
     pub throttle: f32,
-    /// 0..1 (in automatic, also reverses when stopped)
+    /// 0..1 (also reverses when stopped)
     pub brake: f32,
     /// -1..1, positive = right
     pub steer: f32,
@@ -126,7 +127,6 @@ pub struct CarParams {
     pub upshift_rpm: f32,
     pub downshift_rpm: f32,
     pub shift_time: f32,
-    pub manual: bool,
 
     // Brakes
     /// Total brake torque at full pedal (N·m), split by `brake_bias` front.
@@ -219,7 +219,6 @@ impl Default for CarParams {
             upshift_rpm: 6500.0,
             downshift_rpm: 2900.0,
             shift_time: 0.25,
-            manual: false,
 
             brake_torque: 5_200.0,
             brake_bias: 0.64,
@@ -332,8 +331,6 @@ pub struct Vehicle {
     pub tc_active: bool,
     pub abs_active: bool,
     pub esc_active: bool,
-    /// Gear change requested by the driver (manual mode): +1 up, -1 down.
-    pub pending_shift: i32,
     /// Engine output multiplier set by the game (nitro boost × damage).
     pub power_scale: f32,
     /// Road wetness 0..1: blends paved surfaces towards wet grip.
@@ -355,6 +352,14 @@ pub struct Vehicle {
     drift_prev_angle: f32,
     /// Balance, lean and falls of two- and three-wheelers.
     pub ride: RideState,
+    /// Most a bike leans, rad.
+    pub(crate) lean_max: f32,
+    /// Circuit racing (tyres, wings, damage): `None` in the city, and then nothing below differs from it.
+    pub race: Option<Box<Race>>,
+    /// Set-up for the next race tyres (see `Race`).
+    pub tune: Option<Tune>,
+    /// A race step is being driven.
+    pub(crate) racing: bool,
 }
 
 impl Vehicle {
@@ -396,7 +401,6 @@ impl Vehicle {
             tc_active: false,
             abs_active: false,
             esc_active: false,
-            pending_shift: 0,
             shift_timer: 0.0,
             tc_scale: 1.0,
             air_time: 0.0,
@@ -407,6 +411,10 @@ impl Vehicle {
             drift_age: 0.0,
             drift_prev_angle: 0.0,
             ride: RideState::default(),
+            lean_max: ride::LEAN_MAX,
+            race: None,
+            tune: None,
+            racing: false,
         };
         v.reset_wheels();
         v
@@ -425,6 +433,12 @@ impl Vehicle {
             b.set_additional_mass_properties(mass_properties(&self.params), true);
         }
         self.gear = self.gear.min(self.params.gear_ratios.len() as i32);
+        if let Some(race) = &mut self.race {
+            race.rebuild(&self.params);
+            if let Some(b) = world.bodies.get_mut(self.body) {
+                b.set_additional_mass_properties(mass_properties(&race.params), true);
+            }
+        }
     }
 
     pub fn reset(&mut self, world: &mut PhysicsWorld, position: Vector, yaw: f32) {
@@ -447,6 +461,23 @@ impl Vehicle {
         self.reset_wheels();
     }
 
+    /// Sets a standing car rolling along `yaw` at `speed`, its wheels, engine and gearbox with it.
+    pub fn roll_at(&mut self, world: &mut PhysicsWorld, yaw: f32, speed: f32) {
+        if let Some(b) = world.bodies.get_mut(self.body) {
+            b.set_linvel(Vector::new(yaw.sin(), 0.0, yaw.cos()) * speed, true);
+        }
+        let p = self.race.as_ref().map_or(&self.params, |r| &r.params);
+        let omega = speed / p.wheel_radius;
+        for w in &mut self.wheels {
+            w.omega = omega;
+        }
+        let rpm = |g: f32| omega * g * p.final_drive * 60.0 / TAU;
+        let gear = p.gear_ratios.iter().position(|g| rpm(*g) < p.redline_rpm * 0.9).unwrap_or(p.gear_ratios.len() - 1);
+        self.rpm = rpm(p.gear_ratios[gear]).clamp(p.idle_rpm, p.redline_rpm);
+        self.gear = gear as i32 + 1;
+        self.forward_speed = speed;
+    }
+
     fn gear_ratio(&self) -> f32 {
         if self.gear < 0 {
             -self.params.reverse_ratio
@@ -466,6 +497,14 @@ impl Vehicle {
     /// Computes suspension, drivetrain and tire forces and applies them as
     /// impulses for one fixed step of length `dt`. Call before `world.step()`.
     pub fn pre_step(&mut self, world: &mut PhysicsWorld, input: DriverInput, dt: f32) {
+        match self.race.take() {
+            None => self.drive(world, input, dt, None),
+            Some(race) => self.race = Some(self.race_step(world, race, input, dt)),
+        }
+    }
+
+    /// `race`: the tyres, air and damage of a circuit race; `None` in the city.
+    pub(crate) fn drive(&mut self, world: &mut PhysicsWorld, input: DriverInput, dt: f32, mut race: Option<&mut Race>) {
         let kind = self.params.ride;
         if kind != Ride::Car && self.ride_down(world, dt) {
             return;
@@ -492,47 +531,26 @@ impl Vehicle {
         let mut throttle = finite(input.throttle).clamp(0.0, 1.0);
         let mut brake = finite(input.brake).clamp(0.0, 1.0);
         let steer_in = finite(input.steer).clamp(-1.0, 1.0);
+        let racing = race.is_some();
 
         // ---- Gear selection ----
         let stopped = speed < 0.6;
-        if self.params.manual {
-            let shift = std::mem::take(&mut self.pending_shift);
-            if self.shift_timer <= 0.0 {
-                if shift > 0 {
-                    if self.gear < 0 {
-                        self.gear = 1;
-                    } else if self.gear < n_gears {
-                        self.gear += 1;
-                        self.shift_timer = self.params.shift_time;
-                    }
-                } else if shift < 0 {
-                    if self.gear > 1 {
-                        self.gear -= 1;
-                        self.shift_timer = self.params.shift_time;
-                    } else if self.gear == 1 && stopped {
-                        self.gear = -1;
-                    }
-                }
-            }
-        } else {
-            self.pending_shift = 0;
-            // Arcade reverse on the brake pedal, only once truly stopped (total
-            // speed: mid-spin the car slides sideways with ~0 forward speed).
-            if self.gear > 0 && brake > 0.1 && throttle < 0.05 && stopped {
-                self.gear = -1;
-            } else if self.gear < 0 && throttle > 0.05 && stopped {
-                self.gear = 1;
-            }
-            if self.gear < 0 {
-                std::mem::swap(&mut throttle, &mut brake);
-            }
+        // Arcade reverse on the brake pedal, only once truly stopped (total
+        // speed: mid-spin the car slides sideways with ~0 forward speed).
+        if self.gear > 0 && brake > 0.1 && throttle < 0.05 && stopped {
+            self.gear = -1;
+        } else if self.gear < 0 && throttle > 0.05 && stopped {
+            self.gear = 1;
+        }
+        if self.gear < 0 {
+            std::mem::swap(&mut throttle, &mut brake);
         }
 
         // ---- Automatic gearbox ----
         let driven_omega = (0..4).filter(|&i| driven[i]).map(|i| self.wheels[i].omega).sum::<f32>() / driven_count;
         let to_rpm = 60.0 / TAU;
         self.shift_timer = (self.shift_timer - dt).max(0.0);
-        if !self.params.manual && self.gear > 0 && self.shift_timer <= 0.0 {
+        if self.gear > 0 && self.shift_timer <= 0.0 {
             // Shift on road speed, not wheel speed: wheelspin must not trigger an
             // upshift (it would then grip, bog, downshift and hunt between gears).
             let road_omega = self.forward_speed / self.params.wheel_radius;
@@ -540,7 +558,11 @@ impl Vehicle {
             // Shift points follow the redline: low-revving diesels (4600 rpm) would
             // otherwise sit on the limiter in first gear.
             let up = self.params.upshift_rpm.min(self.params.redline_rpm - 250.0);
-            let down = self.params.downshift_rpm.min(up * 0.55);
+            let mut down = self.params.downshift_rpm.min(up * 0.55);
+            if race.is_some() && self.gear > 1 {
+                // Racing: down as soon as the lower gear has room, so it is always on song out of a corner.
+                down = up * 0.9 * self.gear_ratio() / self.params.gear_ratios[self.gear as usize - 2];
+            }
             if rpm_now > up && self.gear < n_gears {
                 self.gear += 1;
                 self.shift_timer = self.params.shift_time;
@@ -584,7 +606,7 @@ impl Vehicle {
                 // The way the driver steers, else the way the car is already turning.
                 self.drift_dir = if steer_in.abs() > 0.15 {
                     -steer_in.signum()
-                } else if self.yaw_rate.abs() > 0.08 {
+                } else if self.yaw_rate.abs() > 0.08 && !racing {
                     self.yaw_rate.signum()
                 } else {
                     0.0
@@ -664,7 +686,8 @@ impl Vehicle {
 
         // ---- Steering: speed-sensitive lock, countersteer assist, rate limit ----
         let wheelbase = (p.wheel_mounts[FL].z - p.wheel_mounts[RL].z).max(0.8);
-        let mu = self.tire.mu * p.grip_scale;
+        // (In a race: what the tyres can hold right now, wings and water and all.)
+        let mu = race.as_ref().map_or(self.tire.mu * p.grip_scale, |r| r.hold);
         let lock = p.max_steer * lerp(1.0, p.high_speed_steer_factor, (speed / 38.0).clamp(0.0, 1.0));
         let slide = (self.body_slip.abs() - 0.04).max(0.0).copysign(self.body_slip);
         let assist = if speed > 3.0 { slide * p.countersteer_assist } else { 0.0 };
@@ -702,6 +725,7 @@ impl Vehicle {
         }
         let p = &self.params;
         self.steer_angle += (target - self.steer_angle).clamp(-max_delta, max_delta);
+        let pull = race.as_ref().map_or(0.0, |r| r.pull(speed));
 
         // ---- Suspension probes ----
         // Each wheel casts a few rays straight down (along the chassis' up): one under the hub and
@@ -709,15 +733,19 @@ impl Vehicle {
         // wheel's circle would touch, so the hub can sit no lower than that hit plus the half-chord
         // √(r² − d²) above it; the highest such limit is the spring length. All rays start
         // `PROBE_UP` above the hard point.
-        let filter = QueryFilter::default().exclude_rigid_body(self.body).exclude_sensors();
+        let filter = self.ground_filter();
         let qp = world.query_pipeline_with_filter(filter);
-        let r = p.wheel_radius;
         // (spring length (may be < 0: ground above the hard point), normal, surface)
         let mut hits: [Option<(f32, Vector, Surface)>; 4] = [None; 4];
         for (i, mount) in p.wheel_mounts.iter().enumerate() {
+            let r = p.wheel_radius;
             let hard = pose.transform_point(*mount);
             let mut best: Option<(f32, Vector, Surface)> = None;
             for (k, f) in PROBES.iter().enumerate() {
+                // (The one behind only softens rolling off a kerb: ten race cars can do without.)
+                if k == 2 && race.is_some() {
+                    continue;
+                }
                 let d = f * r;
                 let chord = (r * r - d * d).sqrt();
                 let ray = Ray::new(hard + fwd * d + up * PROBE_UP, -up);
@@ -796,7 +824,7 @@ impl Vehicle {
             let compression = p.susp_rest - len; // > susp_rest: past the bump stop
             w.susp_len = len.max(0.0);
             w.compression = compression.min(p.susp_rest);
-            contact_at[i] = hard - up * (w.susp_len + r);
+            contact_at[i] = hard - up * (w.susp_len + p.wheel_radius);
             let spring = if i < RL { p.spring_front } else { p.spring_rear };
             let dscale = if kind == Ride::Car {
                 damper_scale(spring, corner_mass)
@@ -859,15 +887,22 @@ impl Vehicle {
             if input.handbrake && i >= RL {
                 brake_t[i] = brake_t[i].max(p.handbrake_torque);
             }
+            // In a race it slows the car as well: going straight the fronts help, turning they are left to steer.
+            if race.is_some() && kind == Ride::Car && input.handbrake && i < RL {
+                brake_t[i] = brake_t[i].max(p.brake_torque * p.brake_bias * 0.3 * (1.0 - 0.85 * steer_in.abs()));
+            }
             // At a crawl the handbrake parks the car: the fronts help so it stops, not slides.
             if input.handbrake && i < RL && speed < 4.0 {
                 brake_t[i] = brake_t[i].max(p.handbrake_torque * 0.4 * (1.0 - speed / 4.0));
             }
             fz[i] = fz[i].max(0.0);
+            if let Some(x) = &race {
+                fz[i] = x.shaken(i, fz[i], self.wheels[i].spin, speed);
+            }
             self.wheels[i].load = fz[i];
             let Some((_, normal, surface)) = hits[i] else { continue };
             let contact = contact_at[i];
-            let steer = if i < RL { self.steer_angle } else { 0.0 };
+            let steer = if i < RL { self.steer_angle + pull } else { 0.0 };
             let heading = Rotation::from_axis_angle(up, steer) * fwd;
             let dir = (heading - normal * heading.dot(normal)).normalize_or_zero();
             let side = normal.cross(dir);
@@ -878,6 +913,10 @@ impl Vehicle {
                 Surface::Asphalt | Surface::Kerb => lerp(sg[surface as usize], sg[Surface::WetAsphalt as usize], self.wetness),
                 Surface::WetAsphalt => sg[Surface::WetAsphalt as usize] * (1.0 - 0.1 * self.wetness),
                 _ => sg[surface as usize] * (1.0 - 0.22 * self.wetness),
+            };
+            let surf_grip = match &mut race {
+                Some(x) => x.wheel_grip(i, surface, fz[i], corner_masses[i] * 9.81, speed),
+                None => surf_grip,
             };
             let max_force = self.tire.mu * p.grip_scale * axle_grip * surf_grip * fz[i];
             frame[i] = (dir, side, v.dot(dir), v.dot(side), max_force);
@@ -898,6 +937,7 @@ impl Vehicle {
         for _ in 0..SUBSTEPS {
             split_drive_torque(p, &self.wheels, axle_torque, h, &mut drive_t);
             for i in 0..4 {
+                let r = p.wheel_radius;
                 let w = &mut self.wheels[i];
                 let inertia = p.wheel_inertia + if driven[i] { reflected } else { 0.0 };
                 let (_, _, v_long, v_lat, max_force) = frame[i];
@@ -942,8 +982,8 @@ impl Vehicle {
                 // works when rolling backwards)
                 let locking = kappa * v_long.signum() < -self.tire.peak_slip_ratio * 1.15;
                 // The bike's ABS is on the front wheel only: a hard stop skids the rear a little.
-                let abs = if kind == Ride::Bike { i < RL } else { p.abs };
-                if abs && tb > 0.0 && brake > 0.05 && locking {
+                let abs = if kind == Ride::Bike { i < RL } else { p.abs } && brake_t[i] < 1.0e6;
+                if abs && tb > 0.0 && (brake > 0.05 || (race.is_some() && input.handbrake && i < RL)) && locking {
                     w.abs_scale = (w.abs_scale - h * 35.0).max(0.1);
                     abs_hit = true;
                 } else {
@@ -962,7 +1002,7 @@ impl Vehicle {
         // In a drift the rears may spin well past the peak: that wheelspin is what holds the slide.
         let excess = worst_spin - (1.25 + 2.5 * drift_k);
         if p.tc && excess > 0.0 && throttle > 0.1 && !self.shifting {
-            self.tc_scale = (self.tc_scale - dt * (2.0 + 12.0 * excess)).max(0.35);
+            self.tc_scale = (self.tc_scale - dt * (2.0 + 12.0 * excess)).max(if race.is_some() { 0.06 } else { 0.35 });
             self.tc_active = true;
         } else {
             self.tc_scale = (self.tc_scale + dt * 3.0).min(1.0);
@@ -985,11 +1025,16 @@ impl Vehicle {
             // it, whatever the assists, for as long as he can hold it.
             Ride::Trike => {
                 hold = self.trike_hold(roll, dt);
-                roll_influence = 0.0;
+                // (In a race the driver hangs out on the inside: once a wheel is up the push goes through the middle of
+                // it all, and it scrubs its front wheel instead of going over.)
+                roll_influence = if self.racing { ((roll.abs() - 0.05) / 0.1).clamp(0.0, 1.0) } else { 0.0 };
             }
         }
         let p = &self.params;
         let mut impulses: [Option<(Vector, Vector)>; 8] = [None; 8];
+        // Leant over, a bike's weight is beside its tyres, and the brakes would turn it out of the bend. A racer's hands on
+        // the bar don't let them.
+        let mut lean_yaw = Vector::ZERO;
         for i in 0..4 {
             let w = &mut self.wheels[i];
             w.spin = (w.spin + w.omega * dt).rem_euclid(TAU);
@@ -1002,7 +1047,10 @@ impl Vehicle {
             let (dir, side, v_long, v_lat, _) = frame[i];
             let corner_mass = corner_masses[i];
             // Rolling resistance ∝ load, faded in at walking pace so a parked car rests.
-            let rolling = p.rolling_resistance * surface.rolling_factor() * fz[i] * (v_long / 0.5).tanh();
+            let mut rolling = p.rolling_resistance * surface.rolling_factor() * fz[i] * (v_long / 0.5).tanh();
+            if let Some(x) = &race {
+                rolling *= x.rolling(surface, v_long);
+            }
             let mut fx = fx_sum[i] / SUBSTEPS as f32 - rolling;
             let mut fy = fy_sum[i] / SUBSTEPS as f32;
             // A resisting force never pushes harder than it takes to stop the motion
@@ -1019,6 +1067,9 @@ impl Vehicle {
             w.fy = fy;
             let rel = contact - com;
             let tire_point = contact - up * rel.dot(up) * roll_influence;
+            if kind == Ride::Bike && self.racing {
+                lean_yaw += (side * rel.dot(side)).cross(dir * (fx * dt));
+            }
             impulses[i * 2] = Some((normal * fz[i] * dt, contact));
             impulses[i * 2 + 1] = Some(((dir * fx + side * fy) * dt, tire_point));
         }
@@ -1033,8 +1084,20 @@ impl Vehicle {
         // Yaw assist: the yaw rate the steering asks for (bicycle model, capped by grip); any
         // rotation beyond it is bled off. It only ever slows the car's rotation, never adds to it.
         self.yaw_assist_fade = if input.handbrake { 0.0 } else { (self.yaw_assist_fade + dt * 1.6).min(1.0) };
-        let yaw_gain = if kind == Ride::Bike { 0.0 } else { p.yaw_assist } * self.yaw_assist_fade * (1.0 - drift_k) * if grounded >= 2 && speed > 4.0 { 5.0 } else { 0.0 };
-        let yaw_target = {
+        // (In a race a handbrake pulled without steering stops the car straight, even a bent one.)
+        let straight = race.is_some() && kind == Ride::Car && input.handbrake && steer_in.abs() < 0.2 && self.drift <= 0.0 && grounded >= 2;
+        let aided = if kind == Ride::Bike { 0.0 } else { p.yaw_assist } * self.yaw_assist_fade * (1.0 - drift_k) * if grounded >= 2 && speed > 4.0 { 5.0 } else { 0.0 };
+        let yaw_gain = if straight { 9.0 } else { aided };
+        let wings = race.as_mut().map(|x| x.air(linvel, fwd, left, up, hits[FL].is_none() && hits[FR].is_none()));
+        if let Some(x) = race {
+            let runs = [FL, FR, RL, RR].map(|i| WheelRun { v_long: frame[i].2, v_lat: frame[i].3 });
+            self.race_tyres(x, &runs, &corner_masses.map(|m| m * 9.81), dt);
+        }
+        let p = &self.params;
+        let yaw_target = if straight {
+            // Back in line with where it is going.
+            3.0 * self.body_slip.clamp(-0.5, 0.5)
+        } else {
             let ideal = self.forward_speed * self.steer_angle.tan() / wheelbase;
             let cap = mu * 9.81 / speed.max(1.0);
             ideal.clamp(-cap, cap)
@@ -1046,13 +1109,24 @@ impl Vehicle {
             body.apply_impulse_at_point(imp.0, imp.1, true);
             roll_torque += (imp.1 - com).cross(imp.0).dot(fwd);
         }
-        body.apply_impulse((drag + downforce) * dt, true);
+        if lean_yaw != Vector::ZERO {
+            body.apply_torque_impulse(-lean_yaw, true);
+        }
+        match wings {
+            None => body.apply_impulse((drag + downforce) * dt, true),
+            // In a race the wings push on their own axles.
+            Some((drag, front, rear)) => {
+                body.apply_impulse(drag * dt, true);
+                body.apply_impulse_at_point(-up * (front * dt), com + fwd * (p.wheel_mounts[FL].z - p.com_offset.z), true);
+                body.apply_impulse_at_point(-up * (rear * dt), com + fwd * (p.wheel_mounts[RL].z - p.com_offset.z), true);
+            }
+        }
 
         if yaw_gain > 0.0 {
             let w = body.angvel();
             let wy = w.dot(up);
             let excess = wy - yaw_target;
-            if wy * excess > 0.0 {
+            if straight || wy * excess > 0.0 {
                 body.set_angvel(w - up * excess * (1.0 - (-yaw_gain * dt).exp()), true);
             }
         }
@@ -1065,7 +1139,7 @@ impl Vehicle {
         // tail back instead of letting it spin.
         if drift_k > 0.0 && grounded >= 2 && speed > 5.0 {
             let into = (-steer_in * self.drift_dir).clamp(-1.0, 1.0);
-            let guard = if input.handbrake { 1.45 } else { 0.5 + 0.55 * driftable };
+            let guard = if input.handbrake { if racing { 0.5 } else { 1.45 } } else { 0.5 + 0.55 * driftable };
             let mut acc = 0.0;
             if !input.handbrake {
                 let target = driftable * (0.05 + 0.40 * into.max(0.0) + 0.2 * (throttle - 0.5) * into.max(0.0)).max(0.0);
@@ -1185,7 +1259,28 @@ fn damper_scale(spring: f32, corner_mass: f32) -> f32 {
     ((spring * corner_mass).sqrt() / (32_000.0f32 * 300.0).sqrt()).clamp(0.5, 2.0)
 }
 
-fn mass_properties(p: &CarParams) -> MassProperties {
+/// What other cars touch of an open-wheeler: a narrow tub, the wings, and four round wheels that ride up on
+/// each other when they meet.
+pub(crate) fn wheel_colliders(p: &CarParams) -> Vec<ColliderBuilder> {
+    let he = p.half_extents;
+    let (zf, zr) = (p.wheel_mounts[FL].z, p.wheel_mounts[RL].z);
+    let mut v = vec![
+        ColliderBuilder::cuboid(0.42, he.y * 0.9, he.z * 0.86).friction(0.35),
+        ColliderBuilder::cuboid(he.x, 0.06, 0.24).translation(Vector::new(0.0, -he.y + 0.06, he.z - 0.24)).friction(0.35),
+        ColliderBuilder::cuboid(0.5, 0.2, 0.18).translation(Vector::new(0.0, he.y, -he.z + 0.18)).friction(0.35),
+    ];
+    for (m, z) in p.wheel_mounts.iter().zip([zf, zf, zr, zr]) {
+        v.push(
+            ColliderBuilder::cylinder(0.15, p.wheel_radius * 0.96)
+                .rotation(Vector::new(0.0, 0.0, std::f32::consts::FRAC_PI_2))
+                .translation(Vector::new(m.x, m.y - p.susp_rest * 0.62, z))
+                .friction(0.8),
+        );
+    }
+    v
+}
+
+pub(crate) fn mass_properties(p: &CarParams) -> MassProperties {
     let he = p.half_extents;
     let m = p.mass;
     let (w, h, l) = (he.x * 2.0, he.y * 2.0 + 0.6, he.z * 2.0);

@@ -5,6 +5,8 @@ import {
   AREA_COLOUR, Declutter, findAll, fit, fmtDist, notBuilt, openSpace, pickHit, placeGroups, plain, screenToWorld, spotArea, squareOf, STREET_K, streetLabels, worldToScreen, zoomAbout,
   type Findable, type PlaceGroup, type PlaceRow, type Rect, type Spot, type View,
 } from './delhiMap';
+import { LUCKY, LuckyDip } from '../world/lucky';
+import { diceFace, rollDice } from './dice';
 import { arrowNav, h, padNav } from './dom';
 import { SCALE } from './MapTiles';
 import { arrow, disc, monument, plane, ramp, routeLine, train, FLYING, GROUNDED, ROUTE, TOLL, TRAVEL } from './mapIcons';
@@ -35,6 +37,7 @@ const EVENT_ICON: Record<string, { color: string; glyph: string; name: string }>
   rush: { color: '#ffd21f', glyph: '✦', name: 'Checkpoint rush' },
   delivery: { color: '#7ddc6a', glyph: '▣', name: 'Delivery' },
   kidnap: { color: '#f4f4f0', glyph: '!', name: 'Omni job' },
+  chase: { color: '#ff4438', glyph: '✖', name: 'Gang chase' },
 };
 
 /** Marks of what the search found. */
@@ -170,6 +173,10 @@ export class BigMap {
   private headText = '';
   private legendOpen = false;
   private last = 0;
+  private dice = h('button.bigmap-dice', { type: 'button', title: 'Random trip: somewhere worth seeing', 'aria-label': 'Random trip', onclick: () => this.roll() });
+  private dip = new LuckyDip();
+  /** The dice is rolling: counts up, so that a map closed meanwhile calls the trip off. */
+  private rolling = 0;
   private grey: CanvasPattern | null = null;
   /** The map's own square, and the widest part of it with nothing built. */
   private square: Rect;
@@ -186,7 +193,8 @@ export class BigMap {
     this.panel.append(this.find, this.list);
     const tool = (d: string, title: string, fn: () => void) => h('button', { type: 'button', title, 'aria-label': title, html: svg(d), onclick: fn });
     this.clear = tool('M7 21V4h10l-2.5 4L17 12H9.5M4 4l16 16', 'Clear the waypoint', () => this.map.onWaypoint(null));
-    const tools = h('div.bigmap-tools', {}, this.clear,
+    this.dice.append(diceFace(5), h('span', {}, 'Random trip'));
+    const tools = h('div.bigmap-tools', {}, this.dice, this.clear,
       tool('M12 3v3M12 18v3M3 12h3M18 12h3M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z', 'Centre on me', () => this.flyTo(this.map.player.x, this.map.player.z, Math.max(0.5, this.view.k))),
       tool('M5 12h14', 'Zoom out', () => this.zoomBy(1 / 1.7)),
       tool('M12 5v14M5 12h14', 'Zoom in', () => this.zoomBy(1.7)));
@@ -215,6 +223,8 @@ export class BigMap {
     this.held.clear();
     this.moved = this.pan.x = this.pan.y = 0;
     this.last = 0;
+    this.rolling = 0;
+    this.dice.classList.remove('rolling');
     this.pick(null);
     if (!this.open) return false;
     padNav.reset();
@@ -542,6 +552,40 @@ export class BigMap {
     else this.map.onGo(p, p.title);
   }
 
+  /** The dice: the map flies off to a place worth seeing, shows what it is, and the car follows. */
+  private roll() {
+    if (this.rolling) return;
+    // (An event is on: the map closes, so that the reason can be read.)
+    if (!this.map.mayTravel()) return void this.toggle();
+    const { map } = this, all: { name: string; why: string; x: number; z: number; spot: number }[] = [];
+    for (const l of LUCKY) {
+      const spot = this.spots.findIndex((s) => s.name === l.name), p = spot >= 0 ? this.spots[spot] : map.graph.places.find((q) => q.name === l.name);
+      if (p && map.inMap(p.x, p.z)) all.push({ ...l, x: p.x, z: p.z, spot });
+    }
+    const got = this.dip.pick(all, map.player, map.ramps.length > 0);
+    if (!got) return;
+    const ramp = got === 'ramp' ? Math.floor(Math.random() * map.ramps.length) : -1;
+    const to = got === 'ramp' ? { ...map.ramps[ramp], name: 'Stunt ramp', why: 'Full throttle and hold on', spot: -1 } : got;
+    const mine = (this.rolling = performance.now());
+    this.pick(null);
+    this.dice.classList.add('rolling');
+    rollDice(this.dice, () => this.rolling === mine, () => {
+      this.flyTo(to.x, to.z, 0.45);
+      this.dice.querySelector('span')!.textContent = to.name;
+      const card = h('div.bigmap-lucky', { role: 'status' }, h('i', {}, 'The dice says'), h('b', {}, to.name), h('span', {}, to.why));
+      this.el.append(card);
+      setTimeout(() => {
+        card.remove();
+        this.dice.querySelector('span')!.textContent = 'Random trip';
+        if (this.rolling !== mine) return;
+        this.toggle();
+        if (ramp >= 0) map.onRamp(ramp);
+        else if (to.spot >= 0) map.onTravel(to.spot);
+        else map.onGo(to, to.name);
+      }, 1500);
+    });
+  }
+
   private waypointHere() {
     const p = this.picked;
     if (!p) return;
@@ -747,7 +791,7 @@ export class BigMap {
     this.hintFor = k;
     const rows = d.pad ? [['D-pad', 'Pick a place'], ['Right stick', 'Move'], ['LB RB', 'Zoom'], ['X', 'Waypoint'], ['Y', 'Clear it'], ['B', 'Close']]
       : d.touch ? []
-      : [['Click', 'Waypoint'], ['Right-click', 'Clear it'], ['Arrows', 'Pick a place'], ['W A S D', 'Move'], ['Wheel', 'Zoom'], [d.key, 'Close']];
+      : [['Click', 'Waypoint'], ['Right-click', 'Clear it'], ['Arrows', 'Pick a place'], ['W A S D', 'Move'], ['Wheel', 'Zoom'], ['R', 'Random trip'], [d.key, 'Close']];
     this.hint.replaceChildren(...rows.map(([a, b]) => h('span', {}, h('kbd', {}, a), b)));
     this.el.classList.toggle('pad', d.pad);
   }
@@ -799,7 +843,8 @@ export class BigMap {
       if (/^Key[WASD]$/.test(e.code)) {
         this.held.add(e.code);
         this.pick(null);
-      } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
+      } else if (e.code === 'KeyR') this.roll();
+      else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
       else if (e.key === '-') this.zoomBy(1 / 1.4);
     });
     window.addEventListener('keyup', (e) => this.held.delete(e.code));

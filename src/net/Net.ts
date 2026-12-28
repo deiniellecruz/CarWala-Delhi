@@ -8,6 +8,8 @@ import { VisualCar } from './VisualCar';
 import { WEATHER_KINDS, type WeatherKind } from '../env/Environment';
 import { carById } from '../cars/catalog';
 import { AREAS, WORLD } from '../world/zones';
+import type { Phase, RaceSettings } from '../race/types';
+import { readStates } from './pack';
 import { addSnap, drawDelay, followRate, pathAt, SEND_HZ, type Snap } from './interp';
 
 /** A room's time of day, clock speed and weather, as the host sends it. */
@@ -60,7 +62,7 @@ export interface PlayerRow {
   dist: number;
 }
 
-/** Free roam: drive together, race whenever. Race: a lobby that runs race after race with points. */
+/** Free roam: drive together, race whenever. Race: a lobby that runs street race after street race with points (circuit races are rooms of their own: src/race/link). */
 export type SessionMode = 'free' | 'race';
 
 /** A race's results, as the server sends them. */
@@ -82,6 +84,17 @@ export interface LiveRoom {
   names: string[];
   full: boolean;
   racing: boolean;
+}
+
+/** A public circuit race, from the same list. */
+export interface LiveCircuit {
+  code: string;
+  players: string[];
+  /** Places left of 10. */
+  left: number;
+  full: boolean;
+  phase: Phase;
+  settings: RaceSettings;
 }
 
 export const zoneName = (id: string) => (id === WORLD.id ? WORLD.name : AREAS.find((z) => z.id === id)?.name ?? id);
@@ -116,6 +129,7 @@ export interface RoomInfo {
   players: string[];
   full: boolean;
   racing: boolean;
+  mode?: SessionMode | 'circuit';
 }
 
 /** Where to connect: a private room's code, or a map's public room (quick play). */
@@ -129,6 +143,8 @@ const parseZoneTarget = (s: string) => {
 
 /** Room codes as typed: "k7m-pq" → "K7MPQ". */
 export const normalCode = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+
+const guestName = () => `Driver ${1000 + Math.floor(Math.random() * 9000)}`;
 
 /**
  * Online play: account (stored token, no email or password), WebSocket room
@@ -171,6 +187,8 @@ export class Net {
   /** The code last typed on the Online screen (kept when it re-renders). */
   typedCode = '';
   status: 'offline' | 'connecting' | 'online' = 'offline';
+  /** Opens the lobby of a circuit race (set with the Online screen; null until then). */
+  openCircuit: ((target: { code: string } | { quick: true } | { create: true }) => void) | null = null;
   /** Opens the Online screen (set by setup). */
   openPanel: () => void = () => {};
   remotes = new Map<number, Remote>();
@@ -286,6 +304,14 @@ export class Net {
 
   /** After the game has loaded: join a waiting invite (or ask for a name first). */
   start() {
+    // A reload during a circuit race: the server keeps the car for 45 s.
+    const race = sessionStorage.getItem('carwala.circuit');
+    sessionStorage.removeItem('carwala.circuit');
+    if (!this.invite && race && this.account && this.openCircuit) {
+      // (Even if the room is "full": one of the ten places is ours.)
+      void this.roomInfo(race).then((info) => info && this.openCircuit?.({ code: race }));
+      return;
+    }
     // A reload while in a room: go back in (this tab only; leaving on purpose clears it).
     const again = sessionStorage.getItem('carwala.room');
     if (!this.invite && again && this.account) {
@@ -300,7 +326,7 @@ export class Net {
       if (this.account) this.quickPlay(mode);
       return;
     }
-    if (this.account) void this.joinCode(this.invite);
+    if (this.account) void this.ensureName('').then(() => this.joinCode(this.invite!)).catch(() => this.openPanel());
     else this.openPanel();
   }
 
@@ -343,7 +369,7 @@ export class Net {
     return r.code;
   }
 
-  /** Joins a room by code; a room on another map loads that map first, then joins. */
+  /** Joins a room by code; a circuit race opens its own lobby ('circuit'). */
   /** `arrive`: put you beside the others once in (not when coming back after a reload). */
   async joinCode(input: string, arrive = true) {
     const code = normalCode(input);
@@ -365,6 +391,12 @@ export class Net {
       this.lastError = `Room ${code} is full.`;
       this.onChange();
       return false;
+    }
+    if (info.mode === 'circuit') {
+      if (!this.openCircuit) return false;
+      this.invite = null;
+      this.openCircuit({ code });
+      return 'circuit' as const;
     }
     this.invite = null;
     if (info.zone !== WORLD.id) {
@@ -439,11 +471,17 @@ export class Net {
   }
 
   private async api<T>(path: string, body?: unknown): Promise<T> {
-    const r = await fetch(`${this.base}/api${path}`, {
+    const ask = () => fetch(`${this.base}/api${path}`, {
       method: body ? 'POST' : 'GET',
       headers: this.headers(),
       body: body ? JSON.stringify(body) : undefined,
     });
+    let r = await ask();
+    // The server no longer knows this guest (its data was reset, or it is another server): a new one, under the same name.
+    if (r.status === 401 && this.account && path !== '/register') {
+      await this.register(this.account.name);
+      r = await ask();
+    }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((j as { error?: string }).error ?? `HTTP ${r.status}`);
     return j as T;
@@ -510,6 +548,18 @@ export class Net {
     }
   }
 
+  /** The game server's socket, signed in as us; the room is still to be added. */
+  socketUrl() {
+    // (`base` may be http while the page is https only in a broken setup: the browser would refuse it either way.)
+    const at = new URL(this.base || location.origin, location.href);
+    return `${at.protocol === 'https:' ? 'wss' : 'ws'}://${at.host}/ws?token=${encodeURIComponent(this.account?.token ?? '')}`;
+  }
+
+  /** Makes a private circuit race room and returns its code. */
+  async newCircuit(settings: Partial<RaceSettings>) {
+    return (await this.api<{ code: string }>('/rooms/new', { mode: 'circuit', settings })).code;
+  }
+
   connect(target: Target, arrive = true) {
     this.arrive = arrive;
     if (!this.account || this.ws) return;
@@ -517,12 +567,12 @@ export class Net {
     this.leaving = false;
     this.status = 'connecting';
     this.onChange();
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const host = this.base ? new URL(this.base).host : location.host;
     const q = 'code' in target ? `code=${encodeURIComponent(target.code)}` : `zone=${encodeURIComponent(target.zone)}${target.mode === 'race' ? '&mode=race' : ''}`;
-    const ws = new WebSocket(`${proto}://${host}/ws?token=${encodeURIComponent(this.account.token)}&${q}`);
+    const ws = new WebSocket(`${this.socketUrl()}&${q}&bin=1`);
     this.ws = ws;
-    ws.onmessage = (e) => this.onMessage(JSON.parse(e.data));
+    // Positions come packed (`bin=1`); an older server ignores that and sends them as text.
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = (e) => (typeof e.data === 'string' ? this.onMessage(JSON.parse(e.data)) : this.onStates((each) => readStates(new DataView(e.data as ArrayBuffer), each)));
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
@@ -684,25 +734,9 @@ export class Net {
         }
         break;
       }
-      case 'states': {
-        const now = performance.now();
-        for (const s of m.s as number[][]) {
-          if (s[0] === this.myConn) continue;
-          const r = this.remotes.get(s[0]);
-          if (!r) continue;
-          addSnap(r, now, s);
-        }
-        if (this.arriveUntil && now > this.arriveUntil) this.arriveUntil = 0;
-        if (this.arriveUntil) {
-          // Just joined: drive in beside the host (or whoever is there).
-          const friend = this.remotes.get(this.hostId)?.snaps.length ? this.hostId : [...this.remotes.values()].find((r) => r.snaps.length)?.id;
-          if (friend !== undefined) {
-            this.arriveUntil = 0;
-            if (!this.prog.active) void this.goTo(friend);
-          }
-        }
+      case 'states':
+        this.onStates((each) => (m.s as number[][]).forEach(each));
         break;
-      }
       case 'pong': {
         const rtt = performance.now() - (m.c as number);
         this.ping = Math.round(rtt);
@@ -791,6 +825,22 @@ export class Net {
         this.onChange();
         break;
     }
+  }
+
+  /** Everyone's latest places, however they were written. */
+  private onStates(read: (each: (s: number[]) => void) => void) {
+    const now = performance.now();
+    read((s) => {
+      const r = s[0] === this.myConn ? undefined : this.remotes.get(s[0]);
+      if (r) addSnap(r, now, s);
+    });
+    if (this.arriveUntil && now > this.arriveUntil) this.arriveUntil = 0;
+    if (!this.arriveUntil) return;
+    // Just joined: drive in beside the host (or whoever is there).
+    const friend = this.remotes.get(this.hostId)?.snaps.length ? this.hostId : [...this.remotes.values()].find((r) => r.snaps.length)?.id;
+    if (friend === undefined) return;
+    this.arriveUntil = 0;
+    if (!this.prog.active) void this.goTo(friend);
   }
 
   private pushChat(from: string, text: string) {
@@ -946,16 +996,18 @@ export class Net {
     this.onChange();
   }
 
-  /** Signs up, or renames, so you drive under the name typed. */
+  /** Makes sure the server knows you as a guest under the name typed (none: a made-up one). There is nothing to sign in to. */
   async ensureName(name: string) {
     const n = name.trim();
-    if (!this.account) await this.register(n);
-    else if (n && n !== this.account.name) await this.rename(n);
+    if (!this.account) await this.register(n.length < 2 ? guestName() : n);
+    else if (n.length > 1 && n !== this.account.name) await this.rename(n);
+    // (Asking who we are renews a guest the server has forgotten: see `api`.)
+    else await this.api('/me');
   }
 
   /** Live public sessions and how many drivers are online. */
   async live() {
-    return this.api<{ rooms: LiveRoom[]; online: number; privateRooms: number }>('/rooms');
+    return this.api<{ rooms: LiveRoom[]; circuits?: LiveCircuit[]; online: number; privateRooms: number }>('/rooms');
   }
 
   /** Joins a map's public session; another map loads first. */
@@ -998,13 +1050,19 @@ export class Net {
     this.game.applySettings();
   }
 
+  /** Where the room last saw us: what it goes on seeing while we are at the circuit. */
+  private parked: { p: number[]; q: number[] } | null = null;
+
   private sendState() {
     const s = this.game.sim.curr;
     const d = this.game.save.data;
+    const away = this.game.venue !== null;
+    if (away && !this.parked) return;
+    if (!away || !this.parked) this.parked = { p: [s[S.pos], s[S.pos + 1], s[S.pos + 2]], q: [s[S.quat], s[S.quat + 1], s[S.quat + 2], s[S.quat + 3]] };
     this.lastSent = performance.now();
     this.send({
-      t: 'state', p: [s[S.pos], s[S.pos + 1], s[S.pos + 2]], q: [s[S.quat], s[S.quat + 1], s[S.quat + 2], s[S.quat + 3]],
-      v: s[S.speed], car: d.current, color: d.owned[d.current].look.color, c: Math.round(performance.now()),
+      t: 'state', p: this.parked.p, q: this.parked.q,
+      v: away ? 0 : s[S.speed], car: d.current, color: d.owned[d.current].look.color, c: Math.round(performance.now()),
     });
   }
 

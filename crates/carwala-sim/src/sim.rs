@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use crate::params::{self, PARAMS};
+use crate::race::{self, ridx, Tune};
 use crate::ride::{self, Ride};
 use crate::tire::Surface;
 use crate::vehicle::{CarParams, DriverInput, Vehicle};
@@ -21,7 +22,7 @@ pub mod idx {
     pub const TC: usize = 14;
     pub const ABS: usize = 15;
     pub const ESC: usize = 16;
-    pub const MANUAL: usize = 17;
+    // 17 is free (it said whether the gearbox was manual).
     pub const BODY_SLIP: usize = 18; // rad
     pub const YAW_RATE: usize = 19; // rad/s
     pub const ENGINE_LOAD: usize = 20; // engine torque / peak
@@ -78,6 +79,41 @@ pub struct Sim {
     npcs: HashMap<u32, RigidBodyHandle>,
     next_npc: u32,
     impact: f32,
+    /// Circuit racing's numbers for the player's car (`race::ridx`).
+    pub race_state: [f32; ridx::LEN],
+    ghost: bool,
+    /// More cars in the same world (a race's rivals), by index − 1. The player's is car 0.
+    others: Vec<Option<Box<CarSlot>>>,
+    selected: usize,
+    /// Blows of the last step between race cars and anything else, 8 numbers each: car, what it met
+    /// (−1 the world, else a car), impulse on the car xyz (N·s), point xyz.
+    pub hits: Vec<f32>,
+}
+
+/// Most cars in one world, the player's included.
+pub const MAX_CARS: usize = 10;
+const MAX_HITS: usize = 32;
+
+/// Another car: everything `Sim` keeps for the player's.
+pub struct CarSlot {
+    car: Vehicle,
+    input: DriverInput,
+    spawn: (Vector, f32),
+    state: [f32; STATE_LEN],
+    car_info: [f32; CAR_INFO_LEN],
+    race_state: [f32; ridx::LEN],
+    impact: f32,
+    ghost: bool,
+    v0: Vector,
+    follow: Option<Follow>,
+}
+
+/// Where a car driven on another computer should be.
+struct Follow {
+    at: Pose,
+    vel: Vector,
+    /// Seconds it still flies free after a blow.
+    loose: f32,
 }
 
 impl Sim {
@@ -94,7 +130,7 @@ impl Sim {
         // Ground: a 24 km asphalt slab whose top face is y = 0 (wider than the whole city).
         let (_, ground) = world.insert(
             RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
-            ColliderBuilder::cuboid(12000.0, 0.5, 12000.0).friction(1.0),
+            ColliderBuilder::cuboid(12000.0, 0.5, 12000.0).friction(1.0).collision_groups(race::still()),
         );
         let spawn = (Vector::new(0.0, 1.2, 0.0), 0.0);
         let car = Vehicle::spawn(&mut world, params, spawn.0, spawn.1);
@@ -114,6 +150,11 @@ impl Sim {
             npcs: HashMap::new(),
             next_npc: 1,
             impact: 0.0,
+            race_state: [0.0; ridx::LEN],
+            ghost: false,
+            others: Vec::new(),
+            selected: 0,
+            hits: Vec::with_capacity(MAX_HITS * 8),
         };
         sim.write_car_info();
         sim.write_state();
@@ -124,7 +165,7 @@ impl Sim {
     pub fn add_static_box(&mut self, half: Vector, pos: Vector, rot: Rotation, surface: Surface) -> u32 {
         let (body, _) = self.world.insert(
             RigidBodyBuilder::fixed().pose(Pose::from_parts(pos, rot.normalize())),
-            ColliderBuilder::cuboid(half.x, half.y, half.z).friction(0.8).user_data(surface as u128),
+            ColliderBuilder::cuboid(half.x, half.y, half.z).friction(0.8).user_data(surface as u128).collision_groups(race::still()),
         );
         let id = self.next_static;
         self.next_static += 1;
@@ -158,11 +199,13 @@ impl Sim {
         } else {
             TriMeshFlags::DELETE_DEGENERATE_TRIANGLES
         };
+        let groups = race::mesh_groups(&vertices, &indices);
         let Ok(builder) = ColliderBuilder::trimesh_with_flags(vertices, indices, flags) else {
             return 0;
         };
         let friction = if smooth { 0.3 } else { 0.8 };
-        let handle = self.world.insert_collider(builder.friction(friction).user_data(surface as u128), None);
+        let builder = if surface == Surface::Tyres { builder.restitution(0.45).restitution_combine_rule(CoefficientCombineRule::Average) } else { builder };
+        let handle = self.world.insert_collider(builder.friction(friction).user_data(surface as u128).collision_groups(groups), None);
         let id = self.next_static;
         self.next_static += 1;
         self.statics.insert(id, Static::Collider(handle));
@@ -223,10 +266,6 @@ impl Sim {
         self.write_state();
     }
 
-    pub fn shift(&mut self, dir: i32) {
-        self.car.pending_shift = dir.signum();
-    }
-
     pub fn param(&self, i: usize) -> f32 {
         PARAMS.get(i).map(|d| (d.get)(&self.car.params)).unwrap_or(f32::NAN)
     }
@@ -254,6 +293,9 @@ impl Sim {
     pub fn step(&mut self) {
         let v0 = self.car_linvel();
         self.car.pre_step(&mut self.world, self.input, self.dt);
+        for c in self.others.iter_mut().flatten() {
+            c.before(&mut self.world, self.dt);
+        }
         self.world.step();
         // Tires can change velocity by at most ~2 g per step; anything well
         // beyond that in the horizontal plane is a collision.
@@ -264,7 +306,177 @@ impl Sim {
             let hit = if self.impact > 0.0 { Vector::new(dv.x, 0.0, dv.z) } else { Vector::ZERO };
             self.car.ride_after_step(&mut self.world, hit, self.dt);
         }
+        if self.car.race.is_some() || !self.others.is_empty() {
+            self.after_race();
+        }
         self.tick += 1;
+        self.write_state();
+        for i in 1..=self.others.len() {
+            self.on_car(i, |s| s.write_state());
+        }
+    }
+
+    /// The race's part after a step: who hit whom, and the other cars.
+    fn after_race(&mut self) {
+        let mut bodies = [None; MAX_CARS];
+        bodies[0] = Some(self.car.body);
+        for (i, c) in self.others.iter().enumerate() {
+            bodies[i + 1] = c.as_ref().map(|c| c.car.body);
+        }
+        let who = |h: RigidBodyHandle| bodies.iter().position(|b| *b == Some(h)).map(|i| i as u32);
+        let (world, hits, dt) = (&mut self.world, &mut self.hits, self.dt);
+        let mut note = |car: usize, by: f32, j: Vector, at: Vector| {
+            if hits.len() < MAX_HITS * 8 {
+                hits.extend_from_slice(&[car as f32, by, j.x, j.y, j.z, at.x, at.y, at.z]);
+            }
+        };
+        self.car.race_after_step(world, dt, who, |by, j, at| note(0, by, j, at));
+        for (i, c) in self.others.iter_mut().enumerate() {
+            let Some(c) = c else { continue };
+            c.after(world, dt, who, |by, j, at| note(i + 1, by, j, at));
+        }
+    }
+
+    // ---- More cars ----
+
+    /// Another car, standing out of the way until it is placed. Returns its index, or 0 if the world is full.
+    pub fn add_car(&mut self) -> u32 {
+        let free = self.others.iter().position(Option::is_none).unwrap_or(self.others.len());
+        if free + 1 >= MAX_CARS {
+            return 0;
+        }
+        let spawn = (Vector::new(0.0, 1.2, -40.0 - 8.0 * free as f32), 0.0);
+        let car = Vehicle::spawn(&mut self.world, CarParams::default(), spawn.0, spawn.1);
+        let slot = Box::new(CarSlot {
+            car,
+            input: DriverInput::default(),
+            spawn,
+            state: [0.0; STATE_LEN],
+            car_info: [0.0; CAR_INFO_LEN],
+            race_state: [0.0; ridx::LEN],
+            impact: 0.0,
+            ghost: false,
+            v0: Vector::ZERO,
+            follow: None,
+        });
+        if free == self.others.len() {
+            self.others.push(Some(slot));
+        } else {
+            self.others[free] = Some(slot);
+        }
+        self.on_car(free + 1, |s| {
+            s.write_car_info();
+            s.write_state();
+        });
+        free as u32 + 1
+    }
+
+    pub fn remove_car(&mut self, i: usize) {
+        let Some(c) = i.checked_sub(1).and_then(|k| self.others.get_mut(k)).and_then(Option::take) else { return };
+        self.world.remove_body(c.car.body);
+        while matches!(self.others.last(), Some(None)) {
+            self.others.pop();
+        }
+    }
+
+    /// Which car the browser's next call is about (see `on_car`).
+    pub fn select(&mut self, i: usize) {
+        self.selected = i;
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Runs `f` with car `i` in the player's place, so that everything `Sim` can do with a car works on any of them.
+    pub fn on_car<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(mut c) = i.checked_sub(1).and_then(|k| self.others.get_mut(k)).and_then(Option::take) else { return f(self) };
+        self.swap(&mut c);
+        let r = f(self);
+        self.swap(&mut c);
+        self.others[i - 1] = Some(c);
+        r
+    }
+
+    fn swap(&mut self, c: &mut CarSlot) {
+        use std::mem::swap;
+        swap(&mut self.car, &mut c.car);
+        swap(&mut self.input, &mut c.input);
+        swap(&mut self.spawn, &mut c.spawn);
+        swap(&mut self.state, &mut c.state);
+        swap(&mut self.car_info, &mut c.car_info);
+        swap(&mut self.race_state, &mut c.race_state);
+        swap(&mut self.impact, &mut c.impact);
+        swap(&mut self.ghost, &mut c.ghost);
+    }
+
+    /// Where the numbers of car `i` stay for as long as it exists: (state, car info, race).
+    pub fn car_buffers(&self, i: usize) -> (*const f32, *const f32, *const f32) {
+        match i.checked_sub(1).and_then(|k| self.others.get(k)).and_then(|c| c.as_ref()) {
+            Some(c) => (c.state.as_ptr(), c.car_info.as_ptr(), c.race_state.as_ptr()),
+            None => (self.state.as_ptr(), self.car_info.as_ptr(), self.race_state.as_ptr()),
+        }
+    }
+
+    /// Leads car `i` along a path driven elsewhere, or lets go of it (None).
+    pub fn follow(&mut self, i: usize, to: Option<(Pose, Vector)>) {
+        let Some(c) = i.checked_sub(1).and_then(|k| self.others.get_mut(k)).and_then(|c| c.as_mut()) else { return };
+        match to {
+            None => c.follow = None,
+            Some((at, vel)) => {
+                let ok = at.translation.is_finite() && vel.is_finite() && at.rotation.is_finite();
+                if !ok {
+                    return;
+                }
+                let loose = c.follow.as_ref().map_or(0.0, |f| f.loose);
+                c.follow = Some(Follow { at, vel, loose });
+            }
+        }
+    }
+
+    // ---- Racing, for the selected car ----
+
+    /// Race tyres on (0 soft .. 4 wet), or back to the city's.
+    pub fn set_race(&mut self, kind: Option<usize>, wear_scale: f32) {
+        self.car.set_race(&mut self.world, kind, wear_scale, self.ghost);
+        if kind.is_none() {
+            self.ghost = false;
+        }
+        self.write_state();
+    }
+
+    /// The circuit's set-up for the car, for the race tyres to come and the ones it is on.
+    pub fn set_tune(&mut self, tune: Tune) {
+        if let Some(r) = &mut self.car.race {
+            r.fuel = tune.fuel;
+            r.tune = tune.clone();
+        }
+        self.car.tune = Some(tune);
+        self.car.params_changed(&mut self.world);
+        if self.car.race.is_some() {
+            self.car.race_body(&mut self.world, self.ghost);
+        }
+    }
+
+    pub fn set_fuel(&mut self, kg: f32) {
+        if let Some(r) = &mut self.car.race {
+            r.fuel = if kg.is_finite() { kg.clamp(0.0, 200.0) } else { 0.0 };
+            self.car.params_changed(&mut self.world);
+        }
+    }
+
+    /// Other cars pass through it.
+    pub fn set_ghost(&mut self, on: bool) {
+        if self.ghost != on {
+            self.ghost = on;
+            self.car.race_body(&mut self.world, on);
+        }
+    }
+
+    /// Puts the car somewhere at once, rolling at `speed`. Keeps its tyres and its gear for that speed.
+    pub fn place(&mut self, pos: Vector, yaw: f32, speed: f32) {
+        self.car.reset(&mut self.world, pos, yaw);
+        self.car.roll_at(&mut self.world, yaw, speed);
         self.write_state();
     }
 
@@ -344,6 +556,7 @@ impl Sim {
         p.wheel_radius = wheel_radius;
         let params = p.clone();
         let (power, wet) = (self.car.power_scale, self.car.wetness);
+        let (race, tune) = (self.car.race.take(), self.car.tune.take());
         let pose = self.world.bodies.get(self.car.body).map(|b| *b.position());
         self.world.remove_body(self.car.body);
         let (pos, yaw) = match pose {
@@ -356,6 +569,12 @@ impl Sim {
         self.car = Vehicle::spawn(&mut self.world, params, pos, yaw);
         self.car.power_scale = power;
         self.car.wetness = wet;
+        self.car.tune = tune;
+        if let Some(mut r) = race {
+            r.rebuild(&self.car.params);
+            self.car.race = Some(r);
+            self.car.race_body(&mut self.world, self.ghost);
+        }
         self.write_car_info();
         self.write_state();
     }
@@ -390,7 +609,6 @@ impl Sim {
         s[TC] = flag(c.tc_active);
         s[ABS] = flag(c.abs_active);
         s[ESC] = flag(c.esc_active);
-        s[MANUAL] = flag(c.params.manual);
         s[BODY_SLIP] = c.body_slip;
         s[YAW_RATE] = c.yaw_rate;
         s[ENGINE_LOAD] = c.engine_load;
@@ -413,6 +631,59 @@ impl Sim {
         }
         s[LEAN] = c.ride.lean;
         s[DOWN] = if !c.ride.is_down() { 0.0 } else if c.ride.pickup > 0.0 { 2.0 } else { 1.0 };
+        c.write_race(&mut self.race_state);
+    }
+}
+
+impl CarSlot {
+    fn before(&mut self, world: &mut PhysicsWorld, dt: f32) {
+        self.v0 = world.bodies.get(self.car.body).map(|b| b.linvel()).unwrap_or(Vector::ZERO);
+        if let Some(f) = &mut self.follow {
+            f.at.translation += f.vel * dt;
+            f.loose = (f.loose - dt).max(0.0);
+            if f.loose <= 0.0 {
+                let Some(b) = world.bodies.get_mut(self.car.body) else { return };
+                let off = f.at.translation - b.translation();
+                if off.length() > 8.0 {
+                    b.set_position(f.at, true);
+                    b.set_linvel(f.vel, true);
+                    b.set_angvel(Vector::ZERO, true);
+                    return;
+                }
+                // Led by its velocity, not carried: what it meets is pushed by its real weight.
+                b.set_linvel(f.vel + off * 9.0 + Vector::Y * (9.81 * dt), true);
+                let mut turn = f.at.rotation * b.rotation().inverse();
+                if turn.w < 0.0 {
+                    turn = -turn;
+                }
+                b.set_angvel(Vector::new(turn.x, turn.y, turn.z) * (2.0 * 9.0), true);
+                return;
+            }
+        }
+        self.car.pre_step(world, self.input, dt);
+    }
+
+    fn after(&mut self, world: &mut PhysicsWorld, dt: f32, who: impl Fn(RigidBodyHandle) -> Option<u32>, note: impl FnMut(f32, Vector, Vector)) {
+        let v1 = world.bodies.get(self.car.body).map(|b| b.linvel()).unwrap_or(Vector::ZERO);
+        let dv = Vector::new(v1.x - self.v0.x, 0.0, v1.z - self.v0.z);
+        if let Some(f) = &mut self.follow {
+            let mut blow = 0.0f32;
+            let mass = self.car.params.mass;
+            let mut note = note;
+            self.car.race_after_step(world, dt, who, |by, j, at| {
+                blow = blow.max(j.length() / mass);
+                note(by, j, at);
+            });
+            if blow > 0.4 {
+                f.loose = (0.15 + blow * 0.08).min(0.6);
+            }
+            return;
+        }
+        self.impact = (dv.length() - 25.0 * dt).max(0.0);
+        if self.car.params.ride != Ride::Car {
+            self.car.ride_after_step(world, if self.impact > 0.0 { dv } else { Vector::ZERO }, dt);
+        }
+        self.car.race_after_step(world, dt, who, note);
     }
 }
 
@@ -648,7 +919,7 @@ mod tests {
         }
         let touchdown = pitch_deg(sim).abs();
         let (mut max_pitch, mut air, mut max_air) = (0.0f32, 0.0f32, 0.0f32);
-        for k in 0..240 {
+        for _ in 0..240 {
             sim.step();
             max_pitch = max_pitch.max(pitch_deg(sim).abs());
             air = if sim.state[CONTACTS] < 4.0 { air + DT } else { 0.0 };
@@ -819,19 +1090,6 @@ mod tests {
         let racing = cornering_g(Compound::Racing, Surface::Dirt);
         println!("dirt cornering: rally {rally:.2} g, racing {racing:.2} g");
         assert!(rally > racing * 1.25, "rally {rally:.2} vs racing {racing:.2}");
-    }
-
-    #[test]
-    fn manual_gearbox_shifts_on_request() {
-        let mut sim = Sim::new(DT);
-        sim.set_param_by_key("manual", 1.0);
-        run(&mut sim, 0.5);
-        sim.input.throttle = 1.0;
-        run(&mut sim, 3.0);
-        assert_eq!(sim.state[GEAR], 1.0, "manual never auto-shifts");
-        sim.shift(1);
-        run(&mut sim, 0.5);
-        assert_eq!(sim.state[GEAR], 2.0);
     }
 
     #[test]

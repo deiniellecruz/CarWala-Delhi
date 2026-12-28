@@ -47,6 +47,13 @@ const PLANS: Plan[] = [
   { id: 'lodhi:omni0', kind: 'kidnap', name: 'Khan Market Khokha', via: [['', -3809, 130.6], ['', -4132.6, 503.7], ['', -3369.3, 1150.5]], pace: 14.5, step: 9e9, mult: 2.4 },
   { id: 'south:omni0', kind: 'kidnap', name: 'Hauz Khas Hafta', via: [['', -639.2, -4790.8], ['', -845.7, -4073], ['', -954.2, -2380.2]], pace: 14.5, step: 9e9, mult: 2.4 },
   { id: 'highway:omni0', kind: 'kidnap', name: 'Farmhouse Deal', via: [['', 1352.1, -3754.4], ['', 1695.6, -3214.7], ['', 976.4, -4356.2]], pace: 14.5, step: 9e9, mult: 2.4 },
+  // Gang chases: where the black Fortuner sets off, by way of, and its adda.
+  { id: 'chase0', kind: 'chase', name: 'Dilli Gate Ka Hisaab', via: [['', -4275.8, 6710], ['', -4405.3, 5003.2]], pace: 17, step: 380, mult: 2 },
+  { id: 'central:chase0', kind: 'chase', name: 'Connaught Place Khunnas', via: [['', -2880, 3131.9], ['', -3804.8, 2108.5]], pace: 17, step: 380, mult: 1.6 },
+  { id: 'lodhi:chase0', kind: 'chase', name: 'Lodhi Road Ki Dushmani', via: [['', -5922.2, -314.5], ['', -4506.2, -1401.5]], pace: 17, step: 380, mult: 1.6 },
+  { id: 'south:chase0', kind: 'chase', name: 'Hauz Khas Hisaab Barabar', via: [['', -1382.9, -4548.8], ['', -2049.4, -6089.8]], pace: 17, step: 380, mult: 1.8 },
+  { id: 'link:chase0', kind: 'chase', name: 'Ring Road Badla', via: [[RING, -4500, -3560], [RING, -1200, -3390]], pace: 20, step: 420, mult: 1.6 },
+  { id: 'highway:chase0', kind: 'chase', name: 'Expressway Badla', via: [[NH, 3300, -1700], [NH, 5100, -5500]], pace: 21, step: 500, mult: 1.5 },
 ];
 
 const root = new URL('../', import.meta.url), file = new URL('src/game/events.city.json', root);
@@ -82,6 +89,13 @@ const out = PLANS.flatMap((p) => {
     }
     route = route.length ? route.concat(seg.slice(2)) : seg;
   }
+  // (Most chases set off along a race's route: a little way down it, so that the two starts aren't in one place.)
+  for (let cut = p.kind === 'chase' ? 110 : 0; cut > 0 && route.length > 8;) {
+    const d = Math.hypot(route[2] - route[0], route[3] - route[1]);
+    if (d > cut) route.splice(0, 2, route[0] + ((route[2] - route[0]) / d) * cut, route[1] + ((route[3] - route[1]) / d) * cut);
+    else route.splice(0, 2);
+    cut -= d;
+  }
   // Every `step` metres, exactly on the line (long straight edges have few points).
   let len = 0, turn = 0;
   const cps: { x: number; z: number }[] = [], total = route.reduce((a, _, i) => (i > 1 && i % 2 === 0 ? a + Math.hypot(route[i] - route[i - 2], route[i + 1] - route[i - 1]) : a), 0);
@@ -105,7 +119,7 @@ const out = PLANS.flatMap((p) => {
   console.log(`${p.id.padEnd(20)} ${Math.round(all)} m, ${cps.length} checkpoints, gold ${gold} s, turning ${((turn / total) * 1000).toFixed(1)} rad/km, straight line ${Math.round(Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].z - pts[pts.length - 1].z))} m`);
   const e: EventDef = {
     id: p.id, kind: p.kind, name: p.name, start: { x: r2(route[0]), z: r2(route[1]), yaw: Math.round(Math.atan2(route[2] - route[0], route[3] - route[1]) * 1e4) / 1e4 }, checkpoints: cps, laps,
-    medals: p.kind === 'kidnap' ? [gold + 12, Math.round(gold * 1.25) + 12, Math.round(gold * 1.6) + 20] : [gold, Math.round(gold * 1.18), Math.round(gold * 1.4)], reward: [base * 2, Math.round(base * 1.3), base], length: r2(all),
+    medals: p.kind === 'chase' ? [Math.round(gold * 0.45), Math.round(gold * 0.75), Math.round(gold * 1.5) + 15] : p.kind === 'kidnap' ? [gold + 12, Math.round(gold * 1.25) + 12, Math.round(gold * 1.6) + 20] : [gold, Math.round(gold * 1.18), Math.round(gold * 1.4)], reward: [base * 2, Math.round(base * 1.3), base], length: r2(all),
   };
   if (p.rivals) e.rivals = p.rivals;
   if (p.strip) e.strip = p.strip;

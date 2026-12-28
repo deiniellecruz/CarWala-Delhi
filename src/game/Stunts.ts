@@ -16,6 +16,9 @@ const SPEED_ON = 120 / 3.6; // a speed run starts above 120 km/h…
 const SPEED_OFF = 100 / 3.6; // …and ends once below 100 km/h for a moment
 const SPEED_MIN_T = 4; // s above 120 before it pays
 const SPEED_CAP = 2500;
+const WATER_ON = 7; // m/s through deep water: a water run…
+const WATER_MIN = 60; // …that pays from this many metres
+const WATER_CAP = 1500;
 
 /**
  * Free-roam stunt money: jumps (air time, distance, height, spins and flips, paid on a clean landing,
@@ -46,6 +49,10 @@ export class Stunts {
   private below = 0;
   private lastRunEnd = -99;
   private meterEl: HTMLDivElement;
+  // Water run in progress.
+  private wetDist = 0;
+  private wetTop = 0;
+  private wetSlow = 0;
 
   private game: Game;
   private pay: (p: StuntPay) => void;
@@ -73,6 +80,7 @@ export class Stunts {
       this.air = 0;
       this.landing = null;
       this.endRun(false, true);
+      this.wetDist = 0;
       return;
     }
     const speed = Math.abs(s[S.speed]);
@@ -152,6 +160,7 @@ export class Stunts {
       // A crash ends it with nothing.
       if (s[S.impact] > 6 || up[1] < 0.5) this.endRun(false);
     }
+    this.water(dt, speed);
     // Live meter while a run is on.
     const show = this.runT > 1.2;
     this.meterEl.classList.toggle('hidden', !show);
@@ -159,7 +168,29 @@ export class Stunts {
       const est = this.runPay();
       this.meterEl.innerHTML = `<i>Speed run</i><b>${this.runT.toFixed(1)}s</b><span>${Math.round(this.runTop * 3.6)} km/h top${this.runNear ? ` · ${this.runNear} near miss${this.runNear > 1 ? 'es' : ''}` : ''}</span>` +
         `<em>${this.runT < SPEED_MIN_T ? `${(SPEED_MIN_T - this.runT).toFixed(1)}s to bank` : `₹${est.toLocaleString('en-IN')}`}</em>`;
+    } else if (this.wetDist > 12) {
+      this.meterEl.classList.remove('hidden');
+      this.meterEl.innerHTML = `<i>Water run</i><b>${Math.round(this.wetDist)} m</b><span>${Math.round(this.wetTop * 3.6)} km/h top</span>` +
+        `<em>${this.wetDist < WATER_MIN ? `${Math.ceil(WATER_MIN - this.wetDist)} m to bank` : `₹${this.wetPay().toLocaleString('en-IN')}`}</em>`;
     }
+  }
+
+  /** Kept up across deep water: paid by the metre once back on land or slowed down. */
+  private water(dt: number, speed: number) {
+    const deep = (this.game.wading?.deep ?? 0) > 0.4;
+    if (deep && speed > WATER_ON) {
+      this.wetDist += speed * dt;
+      this.wetTop = Math.max(this.wetTop, speed);
+      this.wetSlow = 0;
+      return;
+    }
+    if (!this.wetDist || (this.wetSlow += dt) < 1.2) return;
+    if (this.wetDist >= WATER_MIN) this.pay({ title: 'Water run', stats: `${Math.round(this.wetDist)} m · ${Math.round(this.wetTop * 3.6)} km/h`, coins: this.wetPay() });
+    this.wetDist = this.wetTop = this.wetSlow = 0;
+  }
+
+  private wetPay() {
+    return Math.min(WATER_CAP, Math.round((this.wetDist * 1.6 * (1 + this.wetTop / 25)) / 10) * 10);
   }
 
   private judgeJump(L: { air: number; dist: number; height: number; spin: number; flips: number; impact: number }, upY: number, speed: number, dmg: number) {

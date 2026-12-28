@@ -1,264 +1,17 @@
 import * as THREE from 'three/webgpu';
 import type { Game } from '../game/Game';
 import type { Edge, RoadGraph, Sample } from '../world/delhi/RoadGraph';
-import { buildCar, defaultLook, type BuiltCar } from '../cars/CarModel';
+import { buildCar, defaultLook } from '../cars/CarModel';
 import { bakedCar, loadCar } from '../cars/baked';
 import { Distant } from '../cars/distant';
 import { carById } from '../cars/catalog';
 import { fitToFight, FOLDED, J, LEG, lineBlocked, moveAmount, NJ, onFoot, phaseRate, runBlend, walkPose } from './crowdLogic';
 import { buildSuvExtras } from './gangMeshes';
-import { FACES, FEATURE, GANG_TYPES, makeLook, People, peopleLod, peopleShadow, type Look } from './people';
+import { FEATURE, GANG_TYPES, People, peopleLod, peopleShadow } from './people';
 import { NpcBoxes, inertiaOf, satBoxes, sweeps, shareHit, type Body2, type HitTaker, type Share } from './contacts';
 import type { GunTarget } from '../game/Weapons';
-
-/** Men on foot at most, groups at once, and gang cars. */
-const MEN = 18;
-const GROUPS = 3;
-const SUVS = 1; // (they only ever send one)
-/** Men leaning out of each car. */
-const GUNNERS = 2;
-const FIGURES = MEN + SUVS * GUNNERS;
-
-/** Where a group walks in, and how far off it is dropped (m). */
-const SPAWN_MIN = 35;
-const SPAWN_MAX = 90;
-/** From here on a group may appear in plain sight, on the road ahead (m). */
-const FAR_IN = 88;
-const DESPAWN = 165;
-/** The player is clear of a gang on foot past this (m), for GIVE_UP seconds. */
-const AWAY = { posh: 58, street: 30 } as const;
-const GIVE_UP = 1.2;
-/** The most damage (0..1) one row with a gang can do to the player's car: tense, never a wreck. */
-const DAMAGE_CAP = 0.07;
-const BULLET_DAMAGE = 0.003;
-const LATHI_DAMAGE = 0.004;
-/** Least time between two rows the player did nothing to start (s). */
-const UNPROVOKED_GAP = 45;
-/** Longest chase by car (s), and how far ahead shakes it off (m). */
-const CHASE_MAX = 38;
-const CHASE_LOST = 130;
-const SUV_KG = 2100;
-const MAN_KG = 74;
-/** Coins for putting a hostile one down, and for stopping their car. */
-const REWARD = 100;
-const REWARD_SUV = 300;
-
-const HIP = 0.9;
-const G = 9.81;
-const GETUP = 1.6;
-const SPARKS = 60;
-const SKINS = [0xb07a55, 0x9a6845, 0x8a5a3c, 0x7d5236];
-
-/** A man's colours and extras: skin at random, a gold pistol, silk scarf and rose for the posh boss. */
-function dressed(posh: boolean, boss: boolean, band: boolean): Look {
-  const l = makeLook();
-  l.tints.set([SKINS[Math.floor(Math.random() * SKINS.length)], ...(posh ? [0x121217, 0x121217, 0x0f0c0b, boss ? 0xe0ae48 : 0x34363c, 0x08080a] : [0xfaf8f2, 0xf3efe3, 0x0f0c0b, 0xc22a2a, 0x4a2a16])]);
-  // Hard faces: the boss has gone grey in the trade, some of the street men are bald.
-  l.face = boss ? FACES.middle : Math.random() < 0.55 ? FACES.rough : !posh && Math.random() < 0.4 ? FACES.old : FACES.middle;
-  l.fat = boss ? 0.06 : Math.random() ** 2 * 0.05;
-  if (!posh && !band && l.face !== FACES.old && Math.random() < 0.6) l.features = FEATURE.mop;
-  l.features |= (posh ? FEATURE.legs : 0) | (posh && boss ? FEATURE.scarf : 0) | (band ? FEATURE.band : 0);
-  return l;
-}
-/** What each weapon is among the body's parts (Weapon). */
-const ARMED = [FEATURE.pistol, FEATURE.lathi, FEATURE.knife, FEATURE.katta] as const;
-const HELD = FEATURE.pistol | FEATURE.lathi | FEATURE.knife | FEATURE.katta;
-/** How much of a direction lies along one axis (column at `c`) of a matrix with scale. */
-const along = (p: THREE.Vector3, e: ArrayLike<number>, c: number) => (p.x * e[c] + p.y * e[c + 1] + p.z * e[c + 2]) / (e[c] * e[c] + e[c + 1] * e[c + 1] + e[c + 2] * e[c + 2]);
-const leaning = (s: Suv) => s.on && s.lean > 0.02;
-
-type Kind = 'posh' | 'street';
-type Ped = Game['crowd']['peds'][number];
-type Agent = Game['traffic']['agents'][number];
-/** cast: players in an Omni job's scene (game/Kidnap.ts), who go where it sends them. */
-type Mode = 'roam' | 'loiter' | 'warn' | 'attack' | 'calm' | 'flee' | 'cast';
-/** 0 pistol, 1 lathi, 2 knife, 3 katta (country pistol). */
-type Weapon = 0 | 1 | 2 | 3;
-const isGun = (w: Weapon) => w === 0 || w === 3;
-
-export interface Man extends GunTarget {
-  g: Group;
-  /** In a scene: where to go and how fast, which way to face when there; being dragged off, or doing the dragging. */
-  go?: { x: number; z: number; v: number } | null;
-  face?: number;
-  held2?: 'dragged' | 'drags';
-  boss: boolean;
-  weapon: Weapon;
-  /** Place in the formation (left, ahead; m). */
-  fx: number;
-  fz: number;
-  /** Idle habit: 0 arms folded, 1 hand in pocket, 2 hands on hips, 3 straightens his jacket / twirls his moustache. */
-  habit: number;
-  x: number;
-  y: number;
-  z: number;
-  gy: number;
-  yaw: number;
-  /** Smoothed ground velocity, last position, gait (as the pedestrians'). */
-  ox: number;
-  oz: number;
-  mvx: number;
-  mvz: number;
-  gs: number;
-  gait: number;
-  phase: number;
-  bob: number;
-  /** Heading to turn to (NaN: the way he walks). */
-  want: number;
-  size: number;
-  build: number;
-  look: Look;
-  j: Float32Array;
-  sprawl: Float32Array;
-  /** Lathi: its direction in the body's frame, eased. */
-  pole: THREE.Vector3;
-  alpha: number;
-  /** Weapon out: 0..1. */
-  drawn: number;
-  fire: number;
-  recoil: number;
-  /** A blow under way: time left, length, landed yet. */
-  atk: number;
-  atkLen: number;
-  atkHit: boolean;
-  /** Knocked down (seconds left), reeling (seconds left), out for good. */
-  down: number;
-  stagger: number;
-  out: boolean;
-  lie: number;
-  landed: boolean;
-  vx: number;
-  vy: number;
-  vz: number;
-  hipY: number;
-  ori: THREE.Quaternion;
-  w: THREE.Vector3;
-  rewarded: boolean;
-  /** Seconds to the next look at the ground under him. */
-  groundT: number;
-  /** >0: someone who mustn't be hit was in his line of fire: he steps sideways. */
-  held: number;
-  foe: Man | null;
-}
-
-interface Group {
-  kind: Kind;
-  men: Man[];
-  mode: Mode;
-  t: number;
-  /** The footway the leader follows. */
-  edge: Edge;
-  s: number;
-  dir: 1 | -1;
-  lat: number;
-  avoid: number;
-  avoidT: number;
-  /** Who they're after: nobody, the player, a passer-by, the other gang. */
-  after: 0 | 1 | 2 | 3;
-  ped: Ped | null;
-  rival: Group | null;
-  /** The player started it. */
-  provoked: boolean;
-  /** Player hanging about / horn blasts / clear of them (s). */
-  linger: number;
-  horns: number;
-  hornT: number;
-  clear: number;
-  /** Seconds before they'll start on anybody again, and before they pick on a passer-by. */
-  cool: number;
-  bully: number;
-  /** Whether chance has been asked yet about picking on the player as he passes. */
-  rolled: boolean;
-  shout: number;
-  backup: boolean;
-}
-
-interface Suv {
-  car: BuiltCar;
-  root: THREE.Group;
-  /** Its simple body, for far off. */
-  distant: Distant | null;
-  lamps: THREE.MeshStandardMaterial;
-  on: boolean;
-  mode: 'roam' | 'tail' | 'chase' | 'leave' | 'dead';
-  t: number;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  v: number;
-  pitch: number;
-  spin: number;
-  /** Knocked: extra velocity and yaw rate dying away. */
-  kx: number;
-  kz: number;
-  kw: number;
-  route: number[] | null;
-  ri: number;
-  routeT: number;
-  simId: number;
-  body: Body2;
-  /** How the guns see it. */
-  target: GunTarget;
-  /** The last knock between it and the player's car (m/s, before sharing), for tests. */
-  lastHit: number;
-  health: number;
-  ramCd: number;
-  reverse: number;
-  stuck: number;
-  /** Seconds it keeps to the roads after running into something. */
-  roads: number;
-  offX: number;
-  offT: number;
-  /** Shoving the car ahead out of the way: seconds left of it, and until the next. */
-  barge: number;
-  bargeCd: number;
-  lateral: number;
-  /** Road under it: half width and which side is left. */
-  halfW: number;
-  groundT: number;
-  gy: number;
-  lean: number;
-  fire: number[];
-  recoil: number[];
-  j: Float32Array[];
-  looks: Look[];
-  rolled: boolean;
-  horn: number;
-  smoke: number;
-  hidden: number;
-}
-
-/** The gang mark: a white skull on a dark disc with a coloured rim. */
-export function skull(rim: string) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d')!;
-  const disc = (x: number, y: number, r: number, f: string) => {
-    g.fillStyle = f;
-    g.beginPath();
-    g.arc(x, y, r, 0, Math.PI * 2);
-    g.fill();
-  };
-  disc(64, 64, 62, rim);
-  disc(64, 64, 52, '#120d0f');
-  disc(64, 56, 30, '#fff');
-  g.fillRect(48, 74, 32, 22);
-  disc(52, 58, 8.5, '#120d0f');
-  disc(76, 58, 8.5, '#120d0f');
-  g.beginPath();
-  g.moveTo(64, 68);
-  g.lineTo(58, 78);
-  g.lineTo(70, 78);
-  g.fill();
-  for (const x of [55, 63, 71]) g.fillRect(x, 84, 3, 12);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+import { GangCars } from './GangCars';
+import { along, ARMED, AWAY, BULLET_DAMAGE, clamp, DAMAGE_CAP, DESPAWN, dressed, FAR_IN, FIGURES, G, GETUP, GIVE_UP, type Group, GROUPS, GUNNERS, HELD, HIP, isGun, type Kind, LATHI_DAMAGE, leaning, type Man, MAN_KG, MEN, type Ped, REWARD, skull, SPARKS, SPAWN_MAX, SPAWN_MIN, type Suv, SUV_KG, SUVS, UNPROVOKED_GAP, WAR_SHARE, type Weapon, wrap } from './gangTypes';
 
 /**
  * The underworld, in the look of the old Bombay gangster pictures: small groups
@@ -274,9 +27,11 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
  * and does no more than count down to the next one.
  */
 export class Gangs implements HitTaker {
+  /** Their cars, on the move (GangCars.ts). */
+  readonly cars = new GangCars(this);
   readonly root = new THREE.Group();
   /** For tests and tuning. */
-  readonly stats = { groups: 0, shots: 0, shotsOnPlayer: 0, lathi: 0, pedHits: 0, gangHits: 0, knocked: 0, suvRams: 0, suvTraffic: 0, damage: 0, warnings: 0 };
+  readonly stats = { groups: 0, shots: 0, shotsOnPlayer: 0, lathi: 0, pedHits: 0, gangHits: 0, knocked: 0, suvRams: 0, suvTraffic: 0, damage: 0, warnings: 0, wars: 0 };
   groups: Group[] = [];
   readonly suvs: Suv[] = [];
 
@@ -289,26 +44,26 @@ export class Gangs implements HitTaker {
   private fxLive = false;
   private warm = 0;
 
-  private time = 0;
+  time = 0;
   /** Seconds to the next try at a group on foot / a car. */
   private nextGroup = 7;
   private nextSuv = 40;
   /** Seconds since the player was last hurt by a gang (the damage cap resets after a quiet spell). */
   private hurtAge = 99;
   private hurt = 0;
-  private unprovoked = 30;
-  private graph: RoadGraph;
+  unprovoked = 30;
+  graph: RoadGraph;
   private walkOk = (e: Edge) => onFoot(this.graph).walk.has(e.id);
-  private carOk = (e: Edge) => !e.pedestrian && e.cls !== 'footway' && e.halfW >= 2.6;
+  carOk = (e: Edge) => !e.pedestrian && e.cls !== 'footway' && e.halfW >= 2.6;
   /** Height a nearest-road lookup must be close to (so a flyover overhead isn't taken for the street). */
-  private atY = 0;
-  private level = (e: Edge) => Math.min(Math.abs(e.ys[0] - this.atY), Math.abs(e.ys[e.ys.length - 1] - this.atY)) < 3;
-  private solid = (x: number, z: number) => this.graph.inBuilding(x, z);
+  atY = 0;
+  level = (e: Edge) => Math.min(Math.abs(e.ys[0] - this.atY), Math.abs(e.ys[e.ys.length - 1] - this.atY)) < 3;
+  solid = (x: number, z: number) => this.graph.inBuilding(x, z);
 
   /** The player's car this frame. */
-  private P = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vz: 0, sp: 0, hw: 0.9, hl: 2, mass: 1200 };
+  P = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vz: 0, sp: 0, hw: 0.9, hl: 2, mass: 1200 };
 
-  private s0: Sample = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+  s0: Sample = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   private pose = new Float32Array(NJ);
   private m = new THREE.Matrix4();
   private mA = new THREE.Matrix4();
@@ -333,9 +88,11 @@ export class Gangs implements HitTaker {
   private sphere = new THREE.Sphere(new THREE.Vector3(), 1.4);
   private near = { x: 0, z: 0, d: 0, nx: 0, nz: 0 };
   private boxes: NpcBoxes;
-  private struck = { dvx: 0, dvz: 0, spin: 0, mx: 0, mz: 0 };
+  struck = { dvx: 0, dvz: 0, spin: 0, mx: 0, mz: 0 };
   /** Whose shot is in the air (his own side doesn't stop it). */
   private shooter: Group | null = null;
+  /** The gang car a round comes from. */
+  private firing: Suv | null = null;
   private local = new THREE.Vector3();
   /** Someone running from it all shouts, a moment after the one who was hit: seconds to go (0 none), and where. */
   private cry = { t: 0, x: 0, z: 0 };
@@ -345,11 +102,11 @@ export class Gangs implements HitTaker {
   private marks: THREE.Sprite[] = [];
   private markMats: THREE.SpriteMaterial[] = [];
   /** Where they are, for the radar. */
-  readonly blips: { x: number; z: number; hot: boolean }[] = [];
+  readonly blips: { x: number; z: number; hot: boolean; friend: boolean }[] = [];
   private edgeEl: HTMLDivElement;
   private edgeA = 0;
 
-  constructor(private game: Game) {
+  constructor(readonly game: Game) {
     this.graph = game.graph;
     this.boxes = new NpcBoxes(game.sim);
     this.root.name = 'gangs';
@@ -365,13 +122,13 @@ export class Gangs implements HitTaker {
     for (let i = 0; i < SPARKS; i++) this.sparks.setMatrixAt(i, this.zero);
     this.root.add(this.sparks);
 
-    this.markMats = ['#ffb020', '#ff2d2d'].map((c) => new THREE.SpriteMaterial({ map: skull(c), transparent: true, depthWrite: false, fog: false }));
+    this.markMats = ['#ffb020', '#ff2d2d', '#3ddc68'].map((c) => new THREE.SpriteMaterial({ map: skull(c), transparent: true, depthWrite: false, fog: false }));
     for (let i = 0; i < GROUPS + SUVS; i++) {
       const sp = new THREE.Sprite(this.markMats[0]);
       sp.visible = false;
       this.marks.push(sp);
       this.root.add(sp);
-      this.blips.push({ x: 0, z: 0, hot: false });
+      this.blips.push({ x: 0, z: 0, hot: false, friend: false });
     }
     this.blips.length = 0;
 
@@ -408,7 +165,7 @@ export class Gangs implements HitTaker {
   }
 
   /** The car's parts still to be drawn for the first time (see readySuv). */
-  private unseen: THREE.Object3D[] | null = null;
+  unseen: THREE.Object3D[] | null = null;
 
   /**
    * Builds the car after loading, not during it, in a menu or while the player is parked: never on the
@@ -417,27 +174,30 @@ export class Gangs implements HitTaker {
   suvSoon() {
     // Its body comes down the line now, so nothing waits for it later.
     if (!bakedCar('fortuner')) loadCar('fortuner').catch(() => {});
+    // The second, for gangs at war with each other, when there is another quiet moment.
     let left = 45;
     const look = () => {
-      if (this.suvs.length) return;
-      if (!this.game.resting && --left > 0) setTimeout(look, 1000);
-      else this.makeSuvs();
+      if (this.suvs.length > 1) return;
+      if (this.unseen || (!this.game.resting && --left > 0)) return void setTimeout(look, 1000);
+      this.makeSuvs(this.suvs.length + 1);
+      left = 120;
+      setTimeout(look, 5000);
     };
     setTimeout(look, 300);
   }
 
   private suvAsked = false;
 
-  private makeSuvs() {
-    if (this.suvs.length) return;
+  makeSuvs(n = 1) {
+    if (this.suvs.length >= n) return;
     // Its body has to be in first.
     if (!bakedCar('fortuner') && !this.suvAsked) {
       this.suvAsked = true;
-      loadCar('fortuner').then(() => this.makeSuvs(), () => this.makeSuvs());
+      loadCar('fortuner').then(() => this.makeSuvs(n), () => this.makeSuvs(n));
       return;
     }
-    this.unseen = [];
-    for (let i = 0; i < SUVS; i++) {
+    this.unseen ??= [];
+    for (let i = this.suvs.length; i < Math.min(n, SUVS); i++) {
       const s = this.buildSuv(i);
       s.root.traverse((o) => {
         if (!(o as THREE.Mesh).isMesh || !o.visible) return;
@@ -452,8 +212,8 @@ export class Gangs implements HitTaker {
    * Whether the car can be sent out. New, it is first drawn too small to see just ahead of the camera,
    * one more part each frame, so its shaders are ready before it drives into view.
    */
-  private readySuv(now = false) {
-    if (now) this.makeSuvs();
+  readySuv(now = false, n = 1) {
+    if (now) this.makeSuvs(n);
     const u = this.unseen;
     if (!u) return this.suvs.length > 0;
     if (now) for (const o of u.splice(0)) o.visible = true;
@@ -461,23 +221,25 @@ export class Gangs implements HitTaker {
     if (o) {
       o.visible = true;
       const c = this.game.camera;
-      for (const s of this.suvs) c.getWorldDirection(s.root.position).multiplyScalar(4).add(c.position);
+      for (const s of this.suvs) if (!s.on) c.getWorldDirection(s.root.position).multiplyScalar(4).add(c.position);
       return false;
     }
     this.unseen = null;
-    for (const s of this.suvs) this.park(s);
+    for (const s of this.suvs) if (!s.on) this.cars.park(s);
     return true;
   }
 
   private buildSuv(i: number): Suv {
-    const def = carById('fortuner');
-    const look = { ...defaultLook(def), color: 0x050506, finish: 'gloss' as const, tint: 1, rimColor: 0x1a1b1e, plate: i ? 'DL 1C GG 0009' : 'DL 1C GG 0001' };
+    const def = carById('fortuner'), gang = i === 1 ? 1 : 0;
+    const look = { ...defaultLook(def), color: gang ? 0xe9e7e0 : 0x050506, finish: 'gloss' as const, tint: 1, rimColor: 0x1a1b1e, plate: ['DL 1C GG 0001', 'UP 16 GG 0420', 'DL 1C GG 0009'][i] };
     const rest = 0.3, my = -0.2, t = def.track / 2, f = def.wheelbase * def.frontBias, r = def.wheelbase * (1 - def.frontBias);
     const car = buildCar(def, look, [[t, my, f], [-t, my, f], [t, my, -r], [-t, my, -r]], def.wheelRadius, rest);
     // Jet black: the clear coat mirrors the street, the paint under it adds next to nothing.
-    car.paint.specularIntensity = 0.25;
-    car.paint.roughness = 0.16;
-    car.paint.envMapIntensity = 0.36;
+    if (!gang) {
+      car.paint.specularIntensity = 0.25;
+      car.paint.roughness = 0.16;
+      car.paint.envMapIntensity = 0.36;
+    }
     for (const p of car.pivots) p.position.y = car.groundY + def.wheelRadius;
     const x = buildSuvExtras(def.length, def.width, def.height), root = new THREE.Group();
     const lamps = new THREE.MeshStandardMaterial({ color: 0xfff4d8, emissive: 0xfff0cc, emissiveIntensity: 0.3 });
@@ -495,27 +257,32 @@ export class Gangs implements HitTaker {
     distant?.addTo(root);
     root.scale.setScalar(0.0001);
     this.root.add(root);
-    const tone = () => dressed(true, false, false);
+    const tone = () => dressed(!gang, false, false);
     const s: Suv = {
-      car, root, distant, lamps, target: null!, lastHit: 0, on: false, mode: 'roam', t: 0, x: 0, y: 0, z: 0, yaw: 0, v: 0, pitch: 0, spin: 0, kx: 0, kz: 0, kw: 0, route: null, ri: 0, routeT: 0, simId: 0,
+      car, root, distant, lamps, target: null!, lastHit: 0, on: false, mode: 'roam', gang, foe: null, goals: [], keep: false, friend: false, held: false, tough: 1, t: 0, x: 0, y: 0, z: 0, yaw: 0, v: 0, pitch: 0, spin: 0, kx: 0, kz: 0, kw: 0, route: null, ri: 0, routeT: 0, simId: 0,
       body: { x: 0, z: 0, yaw: 0, vx: 0, vz: 0, hw: def.width / 2, hl: def.length / 2, mass: SUV_KG }, health: 1, ramCd: 0, reverse: 0, stuck: 0, roads: 0, offX: 0, offT: 0, barge: 0, bargeCd: 0, lateral: 0, halfW: 4, groundT: 0, gy: 0,
-      lean: 0, fire: [1, 1.4], recoil: [0, 0], j: [new Float32Array(NJ), new Float32Array(NJ)], looks: [tone(), tone()], rolled: false, horn: 0, smoke: 0, hidden: 0,
+      lean: 0, fire: [1, 1.4], recoil: [0, 0], j: [new Float32Array(NJ), new Float32Array(NJ)], looks: [tone(), tone()], rolled: false, horn: 0, smoke: 0, hidden: 0, wet: 0, flood: 0,
     };
     // The guns' view of it (moved along with it in aimAt).
     s.target = {
       x: 0, y: 0, z: 0, r: 0.8, h: 1.8, alive: true,
       hit: (dx, dz, _solid, byPlayer) => {
-        if (!byPlayer) return;
+        if (!byPlayer) {
+          if (!this.firing || this.firing.gang === s.gang) return;
+          this.sparksAt(s.target.x, s.y + 0.8 + Math.random() * 0.5, s.target.z, -dx, -dz, 5);
+          this.cars.scratch(s, 0.03);
+          return;
+        }
         s.kx += dx * 0.3;
         s.kz += dz * 0.3;
         this.sparksAt(s.target.x, s.y + 0.8 + Math.random() * 0.5, s.target.z, -dx, -dz, 5);
-        this.damageSuv(s, 0.045);
+        this.cars.damageSuv(s, 0.045);
       },
       blast: (dx, dz, k) => {
         s.kx += dx * k * 8;
         s.kz += dz * k * 8;
         s.kw += (Math.random() - 0.5) * k * 5;
-        this.damageSuv(s, 0.35 + k);
+        this.cars.damageSuv(s, 0.35 + k);
       },
     };
     return s;
@@ -529,7 +296,7 @@ export class Gangs implements HitTaker {
   }
 
   /** No trouble in events, or on the start line. */
-  private get quiet() {
+  get quiet() {
     const g = this.game;
     if (this.job) return false;
     // (A race's rivals; the airport's planes are always there.)
@@ -543,7 +310,7 @@ export class Gangs implements HitTaker {
   clear() {
     for (const g of this.groups) for (const m of g.men) this.game.weapons?.targets.delete(m);
     this.groups.length = 0;
-    if (!this.unseen) for (const s of this.suvs) this.park(s);
+    for (const s of this.suvs) if (s.on || !this.unseen) this.cars.park(s);
     this.nextGroup = 5 + Math.random() * 6;
     this.nextSuv = 35 + Math.random() * 30;
     this.hurt = 0;
@@ -556,7 +323,7 @@ export class Gangs implements HitTaker {
   }
 
   /** Whether nobody can see (x, y, z): outside the camera's view, or behind a building. */
-  private hidden(x: number, y: number, z: number, r = 1.4) {
+  hidden(x: number, y: number, z: number, r = 1.4) {
     const c = this.game.crowd;
     if (!c.cull) return false;
     this.sphere.center.set(x, y + 0.9, z);
@@ -696,8 +463,9 @@ export class Gangs implements HitTaker {
   /** Sends the black Fortuner after the player, `dist` m behind; false if there is no road for it just now. */
   hunt(dist: number) {
     this.readPlayer();
-    const s = this.suvs.find((q) => q.on && q.mode !== 'dead' && q.mode !== 'leave') ?? this.spawnSuv(true, dist);
+    const s = this.suvs.find((q) => q.on && !q.keep && !q.gang && q.mode !== 'dead' && q.mode !== 'leave') ?? this.cars.spawnSuv(true, dist);
     if (!s) return false;
+    s.foe = null;
     s.rolled = true;
     s.mode = 'chase';
     s.t = 60;
@@ -705,14 +473,65 @@ export class Gangs implements HitTaker {
   }
   /** It is on the player's tail. */
   get hunting() {
-    return this.suvs.some((s) => s.on && (s.mode === 'chase' || s.mode === 'tail'));
+    return this.suvs.some((s) => s.on && !s.foe && (s.mode === 'chase' || s.mode === 'tail'));
+  }
+
+  /** Resolves once their car's body has been loaded. */
+  async carsIn() {
+    if (!bakedCar('fortuner')) await loadCar('fortuner').catch(() => {});
+  }
+
+  /**
+   * For an event (game/GangChase.ts): a car of `gang` at (x, z), which stays until `dismiss`. Black or white; the
+   * caller sets what it does. Null: none left.
+   */
+  field(gang: 0 | 1, x: number, z: number, yaw: number, tough: number): Suv | null {
+    this.readySuv(true, SUVS);
+    const s = this.suvs.find((q) => q.gang === gang && !q.on);
+    if (!s) return null;
+    this.atY = this.game.car.position.y;
+    const n = this.graph.nearest(x, z, 25, this.carOk);
+    this.cars.place(s, x, z, n ? this.graph.sample(n.edge, n.s, this.s0).y : 0, yaw, 0);
+    s.rolled = s.keep = true;
+    s.tough = s.health = tough;
+    return s;
+  }
+  /** An event's cars go. */
+  dismiss() {
+    for (const s of this.suvs) if (s.on && s.keep) this.cars.park(s);
+  }
+
+  /** Two gangs at each other's throats: a white car runs, past the player if it can, a black one is after it, both firing. */
+  war(force = false) {
+    if (this.suvs.length < 2 || this.unseen) {
+      if (!force) return false;
+      this.readySuv(true, 2);
+    }
+    const run = this.suvs.find((q) => q.gang === 1), hunt = this.suvs.find((q) => q.gang === 0), P = this.P;
+    if (!run || !hunt || run.on || hunt.on || !this.cars.spawnSuv(force, force ? 45 : 26, 1)) return false;
+    const dx = P.x - run.x, dz = P.z - run.z, d = Math.hypot(dx, dz) || 1;
+    run.goals = [{ x: P.x + dx * 0.1, z: P.z + dz * 0.1 }, { x: P.x + (dx / d) * 260, z: P.z + (dz / d) * 260 }, { x: P.x + (dx / d) * 700, z: P.z + (dz / d) * 700 }];
+    // (Behind it on the same street, if there is any of it left.)
+    this.atY = run.y;
+    const s = Math.sin(run.yaw), c = Math.cos(run.yaw), n = this.graph.nearest(run.x - s * 24, run.z - c * 24, 15, this.carOk);
+    const at = n ? this.graph.sample(n.edge, n.s, this.s0) : { x: run.x - s * 9, z: run.z - c * 9, y: run.y };
+    this.cars.place(hunt, at.x, at.z, at.y, run.yaw, 11);
+    run.mode = 'run';
+    hunt.mode = 'chase';
+    run.foe = hunt;
+    hunt.foe = run;
+    run.t = hunt.t = 75;
+    run.tough = hunt.tough = run.health = hunt.health = 1.3;
+    run.rolled = hunt.rolled = false; // (until the player has been told)
+    this.stats.wars++;
+    return true;
   }
 
   /** Dev and tests: a group `dist` m ahead of the player (`ang` rad to the left), or a car behind him. */
   debug(what: Kind | 'suv', dist = 14, ang = 0, n = 3) {
     this.readPlayer();
     const P = this.P;
-    if (what === 'suv') return this.spawnSuv(true, dist);
+    if (what === 'suv') return this.cars.spawnSuv(true, dist);
     const a = P.yaw + ang, x = P.x + Math.sin(a) * dist, z = P.z + Math.cos(a) * dist;
     const e = this.graph.nearest(x, z, 40, this.walkOk) ?? this.graph.nearest(x, z, 60);
     // (nearest() measures its offset to the right.)
@@ -789,13 +608,13 @@ export class Gangs implements HitTaker {
       if (!h || -(h.nx * dvx + h.nz * dvz) / dv < 0.2) continue;
       const sh = shareHit(p, s.x, s.z, s.yaw, b.hw, b.hl, b.mass, dvx, dvz), f = (-p.mass * (1 - sh.k)) / b.mass;
       const vx = dvx * f, vz = dvz * f;
-      this.pushSuv(s, vx, vz, (b.mass * ((sh.cz - s.z) * vx - (sh.cx - s.x) * vz)) / inertiaOf(b.mass, b.hw, b.hl));
+      this.cars.pushSuv(s, vx, vz, (b.mass * ((sh.cz - s.z) * vx - (sh.cx - s.x) * vz)) / inertiaOf(b.mass, b.hw, b.hl));
       s.lastHit = dv;
       if (dv > 1.2) {
         this.stats.suvRams++;
         s.ramCd = Math.max(s.ramCd, 2.4 + Math.random() * 1.2);
-        this.damageSuv(s, Math.hypot(vx, vz) * 0.05);
-        if (s.mode === 'roam' && !this.quiet) this.suvAfter(s);
+        this.cars.damageSuv(s, Math.hypot(vx, vz) * 0.05);
+        if (s.mode === 'roam' && !this.quiet) this.cars.suvAfter(s);
       }
       return sh;
     }
@@ -845,14 +664,14 @@ export class Gangs implements HitTaker {
     this.nextSuv -= dt;
     if (this.nextSuv <= 0) {
       this.nextSuv = 5;
-      if (!quiet && !this.job && density > 0.05 && this.game.settings.trafficDensity > 0.05 && !this.suvs.some((s) => s.on) && this.spawnSuv(false)) this.nextSuv = 60 + Math.random() * 60;
+      if (!quiet && !this.job && density > 0.05 && this.game.settings.trafficDensity > 0.05 && !this.suvs.some((s) => s.on) && ((Math.random() < WAR_SHARE && this.war()) || this.cars.spawnSuv(false))) this.nextSuv = 60 + Math.random() * 60;
     }
 
     for (let i = this.groups.length - 1; i >= 0; i--) if (!this.updateGroup(this.groups[i], dt, quiet)) this.groups.splice(i, 1);
     this.boxes.begin(dt);
     for (const s of this.suvs) {
       if (!s.on) continue;
-      this.updateSuv(s, dt, quiet);
+      this.cars.updateSuv(s, dt, quiet);
       if (s.simId) this.boxes.put(s.simId, s.x, s.y, s.z, s.yaw, s.body.vx, s.body.vz, s.kw);
     }
     this.boxes.end();
@@ -864,15 +683,16 @@ export class Gangs implements HitTaker {
   /** Skulls overhead and dots on the radar. */
   private mark() {
     let k = 0;
-    const put = (x: number, y: number, z: number, hot: boolean) => {
-      const sp = this.marks[k], b = (this.blips[k] ??= { x: 0, z: 0, hot: false });
+    const put = (x: number, y: number, z: number, hot: boolean, friend = false) => {
+      const sp = this.marks[k], b = (this.blips[k] ??= { x: 0, z: 0, hot: false, friend: false });
       b.x = x;
       b.z = z;
       b.hot = hot;
+      b.friend = friend;
       k++;
       const e = this.game.crowd.eye, d = Math.hypot(x - e.x, z - e.z);
       sp.visible = d < 110;
-      sp.material = this.markMats[hot ? 1 : 0];
+      sp.material = this.markMats[friend ? 2 : hot ? 1 : 0];
       // About the same size on screen from 12 m on; a hostile one beats.
       sp.scale.setScalar((0.34 + Math.max(0, d - 12) * 0.022) * (hot ? 1.15 + 0.15 * Math.sin(this.time * 9) : 1));
       sp.position.set(x, y + sp.scale.y * 0.5, z);
@@ -881,7 +701,7 @@ export class Gangs implements HitTaker {
       const b = this.lead(g);
       if (b && g.mode !== 'flee' && g.mode !== 'cast' && b.alpha > 0.5 && k < GROUPS) put(b.x, b.y + 2.05, b.z, g.after === 1);
     }
-    for (const s of this.suvs) if (s.on && s.mode !== 'dead' && k < this.marks.length) put(s.x, s.y + 2.25, s.z, s.mode === 'chase' || s.mode === 'tail');
+    for (const s of this.suvs) if (s.on && s.mode !== 'dead' && k < this.marks.length) put(s.x, s.y + 2.25, s.z, !s.foe && (s.mode === 'chase' || s.mode === 'tail' || s.mode === 'run'), s.friend);
     this.blips.length = k;
     for (; k < this.marks.length; k++) this.marks[k].visible = false;
   }
@@ -1004,8 +824,8 @@ export class Gangs implements HitTaker {
       if (g.provoked && !g.backup && g.t < 13) {
         g.backup = true;
         if (Math.random() < 0.5 && !this.suvs.some((s) => s.on)) {
-          const s = this.spawnSuv(false);
-          if (s) this.suvAfter(s);
+          const s = this.cars.spawnSuv(false);
+          if (s) this.cars.suvAfter(s);
         }
       }
       this.bark(g, b);
@@ -1096,6 +916,12 @@ export class Gangs implements HitTaker {
   /** Moves a man, sliding along walls. */
   private step(m: Man, mx: number, mz: number) {
     const g = this.graph;
+    // He doesn't swim: along the bank, or he stays where he is.
+    if (g.shallows.stops(m.x, m.z, mx, mz, m.y)) {
+      if (!g.shallows.stops(m.x, m.z, mx, 0, m.y)) mz = 0;
+      else if (!g.shallows.stops(m.x, m.z, 0, mz, m.y)) mx = 0;
+      else return;
+    }
     if (!g.inBuilding(m.x + mx, m.z + mz) || g.inBuilding(m.x, m.z)) {
       m.x += mx;
       m.z += mz;
@@ -1478,7 +1304,7 @@ export class Gangs implements HitTaker {
     }
   }
 
-  private pay(what: string, n: number) {
+  pay(what: string, n: number) {
     const d = this.game.save.data;
     d.coins += n;
     d.stats.earned += n;
@@ -1556,7 +1382,7 @@ export class Gangs implements HitTaker {
   }
 
   /** Passers-by within r of trouble at (x, z) run from it; if someone was `hurt`, one of them shouts. */
-  private scare(x: number, z: number, r: number, not: Ped | null = null, hurt = false) {
+  scare(x: number, z: number, r: number, not: Ped | null = null, hurt = false) {
     for (const p of this.game.crowd.peds) {
       const dx = p.x - x, dz = p.z - z;
       if (p === not || dx * dx + dz * dz > r * r || p.removed || p.role !== 0 || p.down > 0 || p.stagger > 0 || p.home || p.chase > 0 || p.fadeDir !== 0 || p.flee > 0.5) continue;
@@ -1607,10 +1433,13 @@ export class Gangs implements HitTaker {
    * Weapons.shotAt), so whatever is in the way takes it. Aim is poor, worse at range and at speed:
    * against the player about half miss and pass close by. False if he held his fire (see clearShot).
    */
-  private shoot(o: THREE.Vector3, after: 1 | 2 | 3, ped: Ped | null, foe: Man | null, moving: boolean, from: Man | Suv) {
+  private shoot(o: THREE.Vector3, after: 1 | 2 | 3, ped: Ped | null, foe: Man | null, moving: boolean, from: Man | Suv, prey: Suv | null = null) {
     const P = this.P, guns = this.game.weapons, t = this.v;
     if (!guns) return false;
-    if (after === 1) {
+    if (prey) {
+      const off = Math.random() < 0.6 ? 0 : (Math.random() < 0.5 ? 1 : -1) * (1.3 + Math.random()), dx = prey.x - o.x, dz = prey.z - o.z, l = Math.hypot(dx, dz) || 1;
+      t.set(prey.x + (dz / l) * off, prey.y + 0.6 + Math.random() * 0.7, prey.z - (dx / l) * off);
+    } else if (after === 1) {
       const n = this.hull(o.x, o.z);
       const on = Math.random() < clamp(0.6 - n.d / 80 - P.sp / 100 - (moving ? 0.06 : 0), 0.12, 0.55);
       // Somewhere along the side facing him; a miss goes past an end, or over.
@@ -1626,10 +1455,11 @@ export class Gangs implements HitTaker {
     if (!this.clearShot(o, t, after === 2 ? ped : null, side, own)) return false;
     this.stats.shots++;
     this.shooter = side;
+    this.firing = 'target' in from ? from : null;
     const crowd = this.game.crowd;
     crowd.gangFire = true;
-    const h = guns.shotAt(o.x, o.y, o.z, t.x, t.y, t.z, 0.006, own, 0.5);
-    this.shooter = null;
+    const h = guns.shotAt(o.x, o.y, o.z, t.x, t.y, t.z, 0.006, own, ('target' in from ? from.gang : from.weapon === 3) ? 'katta' : 'pistol');
+    this.shooter = this.firing = null;
     crowd.gangFire = false;
     if (h.kind === 'player') {
       this.stats.shotsOnPlayer++;
@@ -1671,7 +1501,7 @@ export class Gangs implements HitTaker {
     this.edgeA = 1;
   }
 
-  private sparksAt(x: number, y: number, z: number, nx: number, nz: number, n: number) {
+  sparksAt(x: number, y: number, z: number, nx: number, nz: number, n: number) {
     for (let k = 0; k < n; k++) {
       const i = this.spNext, b = i * 7, s = this.sp, v = 2.5 + Math.random() * 6;
       this.spNext = (i + 1) % SPARKS;
@@ -1684,486 +1514,6 @@ export class Gangs implements HitTaker {
       s[b + 6] = 0.15 + Math.random() * 0.22;
     }
     this.fxLive = true;
-  }
-
-  // ---------------------------------------------------------------------------
-  // The black car.
-
-  private spawnSuv(force: boolean, dist = 26): Suv | null {
-    if (!this.suvs.length || this.unseen) {
-      // Wanted already: built now, and it comes a few seconds later (at once for a test).
-      if (force) this.readySuv(true);
-      else this.makeSuvs();
-      if (!force) return null;
-    }
-    const s = this.suvs.find((q) => !q.on);
-    if (!s) return null;
-    const P = this.P, g = this.graph;
-    for (let k = 0; k < (force ? 40 : 8); k++) {
-      const a = force ? P.yaw + Math.PI + (Math.random() - 0.5) * (0.3 + k * 0.15) : Math.random() * 6.28;
-      const r = force ? dist + (k * dist) / 40 : 85 + Math.random() * 75;
-      this.atY = P.y;
-      const n = g.nearest(P.x + Math.sin(a) * r, P.z + Math.cos(a) * r, 25, this.carOk);
-      if (!n || (force && !this.level(n.edge))) continue;
-      const t = g.sample(n.edge, n.s, this.s0);
-      const d = Math.hypot(t.x - P.x, t.z - P.z);
-      if (d < (force ? dist * 0.6 : 75) || (!force && !this.hidden(t.x, t.y, t.z, 3))) continue;
-      if (this.game.traffic.agents.some((q) => Math.hypot(q.x - t.x, q.z - t.z) < 7) && k < 30) continue;
-      // Facing the way to the player.
-      const way = g.route(t.x, t.z, P.x, P.z);
-      let hx = P.x - t.x, hz = P.z - t.z;
-      if (way) for (let i = 2; i < way.length; i += 2) if (Math.hypot(way[i] - way[0], way[i + 1] - way[1]) > 3) {
-        hx = way[i] - way[0];
-        hz = way[i + 1] - way[1];
-        break;
-      }
-      const fwd = n.edge.oneway ? 1 : t.dx * hx + t.dz * hz >= 0 ? 1 : -1;
-      const off = n.edge.oneway ? 0 : Math.min(1.8, n.edge.halfW * 0.4);
-      s.on = true;
-      s.mode = 'roam';
-      s.t = 70 + Math.random() * 40;
-      s.x = t.x + t.dz * fwd * off;
-      s.z = t.z - t.dx * fwd * off;
-      s.y = s.gy = t.y;
-      s.yaw = Math.atan2(t.dx * fwd, t.dz * fwd);
-      s.v = 9;
-      s.health = 1;
-      s.barge = 0;
-      s.bargeCd = 4 + Math.random() * 5;
-      s.kx = s.kz = s.kw = s.reverse = s.stuck = s.roads = s.ramCd = s.lateral = s.offX = s.lean = s.smoke = s.pitch = s.hidden = 0;
-      s.route = null;
-      s.routeT = 0;
-      s.rolled = false;
-      s.root.visible = true;
-      s.root.scale.setScalar(1);
-      if (!this.game.traffic.others.includes(s.body)) this.game.traffic.others.push(s.body);
-      this.game.weapons?.targets.add(s.target);
-      return s;
-    }
-    return null;
-  }
-
-  private park(s: Suv) {
-    this.game.weapons?.targets.delete(s.target);
-    s.on = false;
-    s.root.visible = false;
-    if (s.simId) {
-      this.game.sim.removeNpc(s.simId);
-      s.simId = 0;
-    }
-    const o = this.game.traffic.others, i = o.indexOf(s.body);
-    if (i >= 0) o.splice(i, 1);
-  }
-
-  /** Its men have seen the player: a warning (horn, lamps, on his tail), then the chase. */
-  private suvAfter(s: Suv) {
-    if (s.mode !== 'roam') return;
-    s.mode = 'tail';
-    s.t = 3;
-    s.horn = 0;
-    this.stats.warnings++;
-    this.game.hud.toast('A black Fortuner is after you: lose it!', 2.6);
-    this.game.barks.say('fightShout', 'suv', true, s.x, s.z);
-  }
-
-  /** `own`: its own bad driving (a wall, other traffic), which it doesn't hold against the player or die of. */
-  private damageSuv(s: Suv, k: number, own = false) {
-    if (s.mode === 'dead') return;
-    if (own) {
-      s.health = Math.min(s.health, Math.max(0.2, s.health - k));
-      return;
-    }
-    s.health -= k;
-    if (s.health > 0) {
-      if (s.mode === 'roam' && !this.quiet) this.suvAfter(s);
-      return;
-    }
-    s.mode = 'dead';
-    s.t = 0;
-    this.pay('Gang car stopped', REWARD_SUV);
-  }
-
-  /** A velocity change and spin: along its heading it's its own speed, across it a slide. */
-  private pushSuv(s: Suv, dvx: number, dvz: number, spin: number) {
-    const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw), f = dvx * fx + dvz * fz, side = dvx * fz - dvz * fx;
-    s.v = clamp(s.v + f, -14, 32);
-    s.kx += fz * side;
-    s.kz -= fx * side;
-    s.kw = clamp(s.kw + spin, -3, 3);
-  }
-
-  private updateSuv(s: Suv, dt: number, quiet: boolean) {
-    const P = this.P, g = this.graph, tr = this.game.traffic;
-    const dx = P.x - s.x, dz = P.z - s.z, dist = Math.hypot(dx, dz);
-    s.t -= dt;
-    s.ramCd -= dt;
-    s.roads -= dt;
-    // Gone once far off or out of sight for good.
-    s.hidden = dist > 60 && this.hidden(s.x, s.y, s.z, 3) ? s.hidden + dt : 0;
-    const done = s.mode === 'leave' || s.mode === 'dead' || s.stuck > 5 || s.t < -30;
-    if (dist > 260 || (dist > 170 && s.hidden > 0) || (done && s.hidden > 1)) {
-      this.park(s);
-      return;
-    }
-    const hunting = s.mode === 'tail' || s.mode === 'chase';
-    if (hunting && quiet) s.mode = 'leave';
-    if (s.mode === 'roam') {
-      if (!s.rolled && dist < 42 && !quiet) {
-        s.rolled = true;
-        if (this.unprovoked <= 0 && Math.random() < 0.25) {
-          this.unprovoked = UNPROVOKED_GAP;
-          this.suvAfter(s);
-        }
-      }
-      if (s.t <= 0) s.mode = 'leave';
-    } else if (s.mode === 'tail') {
-      // On his bumper, horn and lamps going.
-      if ((s.horn -= dt) <= 0 && dist < 80) {
-        s.horn = 1.1;
-        this.game.city.honk('suv', s.x, s.z, 3);
-      }
-      if (s.t <= 0 && dist < 60) {
-        s.mode = 'chase';
-        s.t = CHASE_MAX;
-      } else if (s.t < -25) s.mode = 'leave';
-    } else if (s.mode === 'chase' && (s.t <= 0 || dist > CHASE_LOST)) {
-      s.mode = 'leave';
-      this.game.hud.toast('You lost them', 1.8);
-    }
-
-    // Where to steer for: straight at him when there's a clear run, else along the roads.
-    const chase = s.mode === 'tail' || s.mode === 'chase';
-    const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
-    let tx = s.x + fx * 10, tz = s.z + fz * 10, vmax = 15;
-    const direct = chase && dist < 45 && Math.abs(P.y - s.y) < 2.5 && s.roads <= 0 && this.clearRun(s.x, s.z, P.x, P.z, dist);
-    if (s.mode === 'dead') vmax = 0;
-    else if (direct) {
-      // Ramming: at him, leading a little. Between rams: a car's length back and to one side, for the gunmen.
-      const lead = clamp(dist / 25, 0, 0.8), pf = Math.sin(P.yaw), pc = Math.cos(P.yaw);
-      const ram = s.mode === 'chase' && s.ramCd <= 0;
-      const back = ram ? 0 : 7.5, side = ram ? 0 : this.roomBeside(s, pf, pc);
-      tx = P.x + P.vx * lead - pf * back + pc * side;
-      tz = P.z + P.vz * lead - pc * back - pf * side;
-      const gap = Math.hypot(tx - s.x, tz - s.z);
-      vmax = ram ? clamp(P.sp + Math.min(3.6, 1.2 + gap * 0.3), 5, 27) : clamp(P.sp + (gap - 2) * 0.7, 0, 26);
-      s.routeT = Math.min(s.routeT, 0.5);
-    } else {
-      if ((s.routeT -= dt) <= 0) this.plan(s, chase);
-      const r = s.route;
-      let bend = 0;
-      if (r) {
-        const w = this.way, look = 5 + Math.max(0, s.v) * 0.4;
-        this.ahead(s, r, look, w);
-        // On the left of the road, but no closer to the wall than it can take.
-        const off = Math.min(1.9, s.halfW * 0.38);
-        tx = w.x + w.dz * off;
-        tz = w.z - w.dx * off;
-        const ux = w.dx, uz = w.dz;
-        // Slow for the corner coming up.
-        this.ahead(s, r, 8 + Math.max(0, s.v) * 1.3, w);
-        bend = Math.acos(clamp(ux * w.dx + uz * w.dz, -1, 1));
-        if (w.end && Math.hypot(w.x - s.x, w.z - s.z) < 12) s.routeT = Math.min(s.routeT, 0.2);
-      }
-      vmax = chase ? clamp(P.sp + 8, 14, 27) : 16;
-      if (s.halfW < 3.2) vmax = Math.min(vmax, chase ? 18 : 11);
-      vmax = Math.min(vmax, 6.5 + 22 * Math.max(0, 1 - bend / 1.1));
-    }
-
-    // Traffic in the way: round it if there's room, through it if there isn't.
-    s.offT -= dt;
-    s.bargeCd -= dt;
-    s.barge -= dt;
-    if (s.barge > 0) vmax = Math.max(vmax, Math.min(s.v + 4, 17));
-    if (s.offT <= 0 && s.mode !== 'dead') {
-      s.offT = 0.12;
-      s.lateral = this.dodge(s, fx, fz, direct);
-    }
-    const c1 = Math.cos(s.yaw), s1 = Math.sin(s.yaw);
-    const aim = wrap(Math.atan2(tx + c1 * s.lateral - s.x, tz - s1 * s.lateral - s.z) - s.yaw);
-    vmax = Math.min(vmax, 5 + 24 * Math.max(0, 1 - Math.abs(aim) / 1.1));
-    // Facing the wrong way in a narrow street: back round (the wheels the other way) and go again.
-    if (Math.abs(aim) > 2 && s.v > 0 && s.reverse <= 0 && s.mode !== 'dead' && s.roads < 1) {
-      s.reverse = 1.4;
-      s.roads = 2.4;
-    }
-
-    if (s.reverse > 0) {
-      s.reverse -= dt;
-      s.v += clamp(-4 - s.v, -14 * dt, 9 * dt);
-    } else {
-      const acc = s.v < vmax ? 5.5 : 9;
-      s.v += clamp(vmax - s.v, -acc * dt, acc * dt);
-      if (vmax > 2 && Math.abs(s.v) < 0.7 && s.mode !== 'dead') s.stuck += dt;
-      else s.stuck = Math.max(0, s.stuck - dt * 0.5);
-      if (s.stuck > 1.2 && s.stuck - dt <= 1.2) {
-        s.reverse = 1.3;
-        s.routeT = 0;
-      }
-    }
-    // Steering: a 5.8 m circle at best, and no more than the tyres hold.
-    const lim = Math.min(Math.abs(s.v) / 5.8, 8 / Math.max(3, Math.abs(s.v)));
-    const turn = clamp(aim * 2.6, -lim, lim);
-    s.yaw += (turn + s.kw) * dt;
-    const damp = Math.max(0, 1 - dt * 2.6);
-    s.kx *= damp;
-    s.kz *= damp;
-    s.kw *= damp;
-    const vx = Math.sin(s.yaw) * s.v + s.kx, vz = Math.cos(s.yaw) * s.v + s.kz;
-    const nx = s.x + vx * dt, nz = s.z + vz * dt;
-    // Walls: the four corners and the nose.
-    if (this.wall(nx, nz, s.yaw, s.body) && !this.wall(s.x, s.z, s.yaw, s.body)) {
-      if (Math.abs(s.v) > 4 && dist < 70) {
-        this.game.audio.crash(Math.min(5, Math.abs(s.v) * 0.4));
-        this.damageSuv(s, 0.02, true);
-      }
-      if (s.v > 0) s.reverse = 0.9;
-      s.roads = 2.5;
-      s.routeT = 0;
-      s.v *= -0.2;
-      s.kx *= -0.3;
-      s.kz *= -0.3;
-    } else {
-      s.x = nx;
-      s.z = nz;
-    }
-    s.body.vx = Math.sin(s.yaw) * s.v + s.kx;
-    s.body.vz = Math.cos(s.yaw) * s.v + s.kz;
-
-    // The road under it.
-    if ((s.groundT -= dt) <= 0) {
-      s.groundT = 0.1;
-      this.atY = s.gy;
-      const n = g.nearest(s.x, s.z, 18, this.level);
-      if (n) {
-        s.gy = g.sample(n.edge, n.s, this.s0).y;
-        s.halfW = n.edge.halfW;
-      }
-    }
-    const y0 = s.y;
-    s.y += (s.gy - s.y) * Math.min(1, dt * 8);
-    const slope = Math.abs(s.v) > 1 ? (s.y - y0) / (s.v * dt) : 0;
-    s.pitch += (clamp(-slope, -0.2, 0.2) - s.pitch) * Math.min(1, dt * 6);
-
-    this.suvContacts(s, dist, dt);
-    const b = s.body;
-    b.x = s.x;
-    b.z = s.z;
-    b.yaw = s.yaw;
-    b.vx = Math.sin(s.yaw) * s.v + s.kx;
-    b.vz = Math.cos(s.yaw) * s.v + s.kz;
-    // Rounds come from the player: the guns' cylinder stands at the edge of the body facing them.
-    const T = s.target, u = 1 / Math.max(0.1, dist), pf = Math.abs((dx * fx + dz * fz) * u), ps = Math.abs((dx * fz - dz * fx) * u);
-    const edge = Math.min(b.hl / Math.max(pf, 0.01), b.hw / Math.max(ps, 0.01)) + 0.15;
-    T.x = s.x + dx * u * edge;
-    T.y = s.y;
-    T.z = s.z + dz * u * edge;
-    T.r = 0.5 + 0.35 * b.hw + ps * 1.1;
-    if (!tr.others.includes(b)) tr.others.push(b);
-    const swept = this.game.sweep(b, this);
-    if (!s.simId && dist < 38 && !swept) s.simId = this.game.sim.addNpc(b.hw, 0.75, b.hl);
-    else if (s.simId && (dist > 48 || swept)) {
-      this.game.sim.removeNpc(s.simId);
-      s.simId = 0;
-    }
-
-    // Men at the windows.
-    const shooting = s.mode === 'chase' && dist < 48;
-    s.lean += clamp((shooting || (s.mode === 'tail' && dist < 48) ? 1 : 0) - s.lean, -dt * 1.5, dt * 1.8);
-    for (let i = 0; i < GUNNERS; i++) {
-      s.recoil[i] = Math.max(0, s.recoil[i] - dt * 6);
-      if (shooting && s.lean > 0.9 && (s.fire[i] -= dt) <= 0) {
-        s.fire[i] = 0.9 + Math.random() * 1.1;
-        s.recoil[i] = 2; // fires when its pose is drawn (see render)
-      }
-    }
-
-    // Drawn pose and lamps.
-    s.spin += (s.v / 0.388) * dt;
-    for (const w of s.car.spinners) w.rotation.x = s.spin;
-    for (let i = 0; i < 2; i++) s.car.pivots[i].rotation.y = clamp(aim * 0.9, -0.5, 0.5);
-    s.root.position.set(s.x, s.y - s.car.groundY, s.z);
-    s.root.rotation.set(s.pitch, s.yaw, clamp(turn * s.v * 0.006, -0.07, 0.07), 'YXZ');
-    const night = this.game.env.lampsOn;
-    s.distant?.update(s.x, s.y, s.z, this.game.camera.position, night);
-    const flash = s.mode === 'tail' && this.time % 0.36 < 0.18;
-    s.car.headLamp.emissiveIntensity = flash ? 14 : night && s.mode !== 'dead' ? 6 : 0.4;
-    s.car.tailLamp.emissiveIntensity = night ? 2.5 : 0.6;
-    s.lamps.emissiveIntensity = flash ? 12 : chase ? 6 : night ? 2.5 : 0.3;
-    // Stopped for good: steam off the bonnet.
-    if (s.mode === 'dead' && (s.smoke -= dt) <= 0 && dist < 60) {
-      s.smoke = 0.25;
-      this.sparksAt(s.x + fx * 1.7, s.y + 1.1, s.z + fz * 1.7, fx, fz, 1);
-    }
-  }
-
-  /** The point `d` m on along a route from where the car is, and the way it runs there. */
-  private ahead(s: Suv, r: number[], d: number, out: { x: number; z: number; dx: number; dz: number; end: boolean }) {
-    const n = r.length / 2 - 1;
-    let bi = s.ri, bu = 0, bd = Infinity;
-    for (let i = s.ri; i < Math.min(n, s.ri + 5); i++) {
-      const ax = r[i * 2], az = r[i * 2 + 1], ex = r[i * 2 + 2] - ax, ez = r[i * 2 + 3] - az;
-      const u = clamp(((s.x - ax) * ex + (s.z - az) * ez) / (ex * ex + ez * ez || 1), 0, 1), q = Math.hypot(ax + ex * u - s.x, az + ez * u - s.z);
-      if (q < bd - 0.01) {
-        bd = q;
-        bi = i;
-        bu = u;
-      }
-    }
-    s.ri = bi;
-    out.end = false;
-    for (let i = bi; ; i++) {
-      const ax = r[i * 2], az = r[i * 2 + 1], ex = r[i * 2 + 2] - ax, ez = r[i * 2 + 3] - az, l = Math.hypot(ex, ez);
-      if (l > 0.05) {
-        out.dx = ex / l;
-        out.dz = ez / l;
-      }
-      const from = i === bi ? bu * l : 0;
-      if (from + d <= l || i >= n - 1) {
-        const at = Math.min(l, from + d);
-        out.x = ax + out.dx * at;
-        out.z = az + out.dz * at;
-        out.end = from + d > l;
-        return;
-      }
-      d -= l - from;
-    }
-  }
-  private way = { x: 0, z: 0, dx: 0, dz: 1, end: false };
-
-  /** The way to the player, or on through the streets. */
-  private plan(s: Suv, chase: boolean) {
-    const P = this.P;
-    s.routeT = chase ? 1.6 : 20;
-    let tx = P.x, tz = P.z;
-    if (!chase) {
-      // Roaming takes it past the player first; leaving, away from him.
-      const a = s.mode === 'leave' ? Math.atan2(s.x - P.x, s.z - P.z) + (Math.random() - 0.5) : Math.atan2(P.x - s.x, P.z - s.z) + (Math.random() - 0.5) * 0.6;
-      const r = s.mode === 'leave' ? 260 : Math.hypot(P.x - s.x, P.z - s.z) + 60 + Math.random() * 80;
-      tx = s.x + Math.sin(a) * r;
-      tz = s.z + Math.cos(a) * r;
-    }
-    s.route = this.graph.route(s.x, s.z, tx, tz);
-    s.ri = 0;
-    if (s.route && s.route.length < 4) s.route = null;
-  }
-
-  /** Which side of the player's tail to hang off (m, + left): one that isn't up against a wall. */
-  private roomBeside(s: Suv, pf: number, pc: number) {
-    const P = this.P, clear = (o: number) => !this.solid(P.x - pf * 7.5 + pc * o * 1.6, P.z - pc * 7.5 - pf * o * 1.6);
-    if (!s.offX) s.offX = Math.random() < 0.5 ? 2.4 : -2.4;
-    if (!clear(s.offX)) s.offX = -s.offX;
-    return clear(s.offX) ? s.offX : 0;
-  }
-
-  /** Room for the car's width all the way from a to b. */
-  private clearRun(ax: number, az: number, bx: number, bz: number, d: number) {
-    const ox = ((bz - az) / (d || 1)) * 1.25, oz = (-(bx - ax) / (d || 1)) * 1.25;
-    return !lineBlocked(ax + ox, az + oz, bx + ox * 0.6, bz + oz * 0.6, this.solid, 1.2, 0, 1) && !lineBlocked(ax - ox, az - oz, bx - ox * 0.6, bz - oz * 0.6, this.solid, 1.2, 0, 1);
-  }
-
-  private wall(x: number, z: number, yaw: number, b: Body2) {
-    const s = Math.sin(yaw), c = Math.cos(yaw), hw = b.hw * 0.85, hl = b.hl * 0.95, g = this.graph;
-    return (
-      g.inBuilding(x + c * hw + s * hl, z - s * hw + c * hl) || g.inBuilding(x - c * hw + s * hl, z + s * hw + c * hl) ||
-      g.inBuilding(x + c * hw - s * hl, z - s * hw - c * hl) || g.inBuilding(x - c * hw - s * hl, z + s * hw - c * hl) || g.inBuilding(x + s * hl, z + c * hl)
-    );
-  }
-
-  /** How far to pull out (m, + left) for the vehicle ahead; none in the last metres to the player. */
-  private dodge(s: Suv, fx: number, fz: number, direct: boolean) {
-    const reach = 7 + Math.max(0, s.v) * 1.1;
-    let best: Agent | null = null, bf = reach, bs = 0;
-    const pf = direct ? (this.P.x - s.x) * fx + (this.P.z - s.z) * fz : Infinity;
-    for (const a of this.game.traffic.agents) {
-      const dx = a.x - s.x, dz = a.z - s.z;
-      if (Math.abs(dx) > 40 || Math.abs(dz) > 40 || a.gone) continue;
-      const f = dx * fx + dz * fz - a.half[2] - s.body.hl, sd = dx * fz - dz * fx;
-      if (f < -1 || f > bf || f > pf || Math.abs(sd) > s.body.hw + a.half[0] + 0.5) continue;
-      best = a;
-      bf = f;
-      bs = sd;
-    }
-    if (!best) return s.lateral * 0.6;
-    // Now and then a car that's in the way gets rammed instead (never a two-wheeler, a cart or a bus).
-    if (s.barge > 0 || (s.bargeCd <= 0 && s.mode !== 'leave' && best.half[0] > 0.6)) {
-      const m = this.game.traffic.massOf(best);
-      if (m > 900 && m < 2500) {
-        if (s.barge <= 0) {
-          s.barge = 3;
-          s.bargeCd = 11 + Math.random() * 9;
-          this.game.city.honk('suv', s.x, s.z, 3);
-        }
-        return bs * 1.2;
-      }
-    }
-    const need = s.body.hw + best.half[0] + 0.6;
-    const left = bs + need, right = bs - need;
-    // The shorter way round that isn't into a wall.
-    const [a, b] = Math.abs(left) < Math.abs(right) ? [left, right] : [right, left];
-    for (const o of [a, b]) if (!this.graph.inBuilding(s.x + fx * (bf + 3) + fz * o, s.z + fz * (bf + 3) - fx * o)) return clamp(o * 1.4, -5, 5);
-    return 0;
-  }
-
-  /** Into traffic (both knocked by their share), into people (knocked down), and not through the player. */
-  private suvContacts(s: Suv, dist: number, dt: number) {
-    const P = this.P, b = s.body, o = this.struck;
-    b.x = s.x;
-    b.z = s.z;
-    b.yaw = s.yaw;
-    const hard = this.game.traffic.strike(b, o);
-    if (hard > 0) {
-      s.x += o.mx;
-      s.z += o.mz;
-      this.pushSuv(s, o.dvx, o.dvz, o.spin);
-      if (hard > 2) {
-        this.stats.suvTraffic++;
-        s.barge = 0;
-        const l = Math.hypot(o.dvx, o.dvz) || 1;
-        this.sparksAt(s.x - (o.dvx / l) * b.hl, s.y + 0.6, s.z - (o.dvz / l) * b.hl, o.dvx / l, o.dvz / l, 6);
-        if (hard > 5) this.damageSuv(s, 0.03, true);
-      }
-    }
-    if (dist < 8) {
-      // Only an overlap is worked loose, slowly (the blow itself comes through hitBy).
-      const h = satBoxes(P.x, P.z, P.yaw, P.hw - 0.03, P.hl - 0.03, s.x, s.z, s.yaw, b.hw, b.hl);
-      if (h) {
-        const m = Math.min(h.depth, 0.25 * dt);
-        s.x += h.nx * m;
-        s.z += h.nz * m;
-      }
-    }
-    if (Math.abs(s.v) > 3 && dist < 90) {
-      const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
-      const way = s.v < 0 ? -1 : 1, crowd = this.game.crowd, ahead = Math.max(13, Math.abs(s.v) * 1.3);
-      for (const p of crowd.peds) {
-        const dx = p.x - s.x, dz = p.z - s.z;
-        if (dx * dx + dz * dz > 30 * 30 || p.removed || p.down > 0) continue;
-        const f = (dx * fx + dz * fz) * way, sd = dx * fz - dz * fx, side = sd >= 0 ? 1 : -1, child = p.age === 'child';
-        if (Math.abs(f) < b.hl + 0.25 && Math.abs(sd) < b.hw + (child ? 0.5 : 0.25)) {
-          if (child) {
-            // Never a child: it is clear of the car in time.
-            const out = Math.min(b.hw + 0.5 - Math.abs(sd), 9 * dt) * side;
-            if (!this.solid(p.x + fz * out, p.z - fx * out)) {
-              p.x += fz * out;
-              p.z -= fx * out;
-            }
-            continue;
-          }
-          // Thrown ahead of the car and off to the side they were on, out from under it.
-          const a = 0.35 + 0.4 * (Math.abs(sd) / b.hw), l = Math.hypot(1, a);
-          if (!crowd.injure(p, (fx * way + fz * side * a) / l, (fz * way - fx * side * a) / l, 'car', Math.abs(s.v))) continue;
-          this.stats.pedHits++;
-          this.game.audio.bodyThud(4);
-          this.scare(p.x, p.z, 12, p, true);
-        } else if (f > 0 && f < (child ? ahead : 13) && Math.abs(sd) < 2 && p.role === 0 && !p.home && (child || p.flee <= 0)) {
-          // Out of its way.
-          p.fleeX = fz * side;
-          p.fleeZ = -fx * side;
-          p.flee = 0.9;
-          p.speed = p.age === 'adult' ? 4.2 : child ? 5 : 2.6;
-        }
-      }
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2372,7 +1722,7 @@ export class Gangs implements HitTaker {
     if (!busy && this.idle) return;
     this.idle = !busy && this.people.ready;
     this.people.begin();
-    const C = this.game.crowd, dt = 1 / 60;
+    const C = this.game.crowd, dt = 1 / 60, wet = (m: Man, up: number) => this.graph.shallows.person(m.x, m.z, m.y, up, m.size);
     for (const g of this.groups)
       for (const m of g.men) {
         const rate = this.poseFor(m), k = Math.min(1, dt * rate);
@@ -2390,7 +1740,7 @@ export class Gangs implements HitTaker {
         }
         this.scl.set(m.size * m.build, m.size, m.size * (0.5 + 0.5 * m.build));
         if (m.down > 0) {
-          this.m.compose(this.v.set(m.x, m.hipY, m.z), m.ori, this.scl).multiply(this.mT.makeTranslation(0, -HIP, 0));
+          this.m.compose(this.v.set(m.x, m.hipY - wet(m, Math.abs(this.v2.set(0, 1, 0).applyQuaternion(m.ori).y)), m.z), m.ori, this.scl).multiply(this.mT.makeTranslation(0, -HIP, 0));
         } else {
           const sway = moveAmount(m.gs) * (1 - m.gait) * (1 - m.drawn * 0.7);
           const swing = m.atk > 0 ? Math.sin(Math.PI * (1 - m.atk / m.atkLen)) : 0;
@@ -2398,7 +1748,7 @@ export class Gangs implements HitTaker {
           this.q.setFromAxisAngle(this.up, m.yaw + 0.11 * Math.sin(m.phase) * sway);
           this.q.multiply(this.q2.setFromAxisAngle(this.ax, -0.045 * sway + m.gait * 0.16 + swing * 0.22 - (m.stagger > 0 ? 0.28 : 0)));
           this.q.multiply(this.q2.setFromAxisAngle(this.az, 0.05 * Math.sin(m.phase) * sway));
-          this.m.compose(this.v.set(m.x, m.y + m.bob, m.z), this.q, this.scl);
+          this.m.compose(this.v.set(m.x, m.y + m.bob - wet(m, 1), m.z), this.q, this.scl);
         }
         const armed = m.weapon === 1 || (m.drawn > 0.25 && !m.out);
         m.look.features = (m.look.features & ~HELD) | (armed ? ARMED[m.weapon] : 0);
@@ -2449,14 +1799,14 @@ export class Gangs implements HitTaker {
 
   /** Two men leaning out of the windows, front left and rear right, aiming at the player: waist on the sill, hips and jacket tails inside. */
   private gunners(s: Suv) {
-    const P = this.P, l = s.lean * s.lean * (3 - 2 * s.lean);
+    const P = this.cars.preyOf(s), l = s.lean * s.lean * (3 - 2 * s.lean);
     for (let i = 0; i < GUNNERS; i++) {
       const side = i === 0 ? 1 : -1, j = s.j[i];
       const z = i === 0 ? 0.35 : -0.55;
       // Up off the seat and out through the window (sill 1.28 m up and 0.8 m out, roof at 1.7 m): head first, so it clears the roof.
       const out = Math.min(1, l / 0.4), tilt = 1.05 * out * out * (3 - 2 * out) - 0.35 * l * l;
       const x = side * (0.25 + 0.36 * l), y = 0.8 + 0.4 * out * out + 0.12 * l;
-      this.m.compose(this.v.set(s.x, s.y, s.z), this.q.setFromEuler(this.eul.set(s.pitch, s.yaw, 0, 'YXZ')), this.scl.set(1, 1, 1));
+      this.m.compose(this.v.set(s.x, s.y - s.wet, s.z), this.q.setFromEuler(this.eul.set(s.pitch, s.yaw, 0, 'YXZ')), this.scl.set(1, 1, 1));
       this.v2.set(x, y, z).applyMatrix4(this.m);
       const dx = P.x - this.v2.x, dz = P.z - this.v2.z;
       const rel = clamp(wrap(Math.atan2(dx, dz) - s.yaw), -2.4, 2.4);
@@ -2476,13 +1826,13 @@ export class Gangs implements HitTaker {
       for (let k = 0; k < NJ; k++) j[k] += (o[k] - j[k]) * 0.3;
       const look = s.looks[i], from = this.game.crowd.eye.distanceTo(this.v2);
       // (Only the half of him that is out of the window.)
-      look.features = FEATURE.pistol;
-      this.people.put(0, peopleLod(from), peopleShadow(from), this.m.elements, j, 0, 1, look);
-      this.forearm(true, this.m, j);
+      look.features = s.gang ? FEATURE.katta : FEATURE.pistol;
+      this.people.put(s.gang, peopleLod(from), peopleShadow(from), this.m.elements, j, 0, 1, look);
+      this.forearm(!s.gang, this.m, j);
       if (s.recoil[i] > 1) {
         s.recoil[i] = 1;
         this.muzzle.set(0, -0.55, 0.06).applyMatrix4(this.mB);
-        if (!lineBlocked(this.muzzle.x, this.muzzle.z, P.x, P.z, this.solid, 1.5, 0.5, 1)) this.shoot(this.muzzle, 1, null, null, true, s);
+        if (!lineBlocked(this.muzzle.x, this.muzzle.z, P.x, P.z, this.solid, 1.5, 0.5, 1)) this.shoot(this.muzzle, 1, null, null, true, s, s.foe);
       }
     }
   }

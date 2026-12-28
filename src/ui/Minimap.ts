@@ -109,7 +109,7 @@ export class Minimap {
 
   blips: Blip[] = [];
   /** Gangs about (see Gangs.ts): dark dots on the radar, red and beating once they're after you. */
-  gangs: readonly { x: number; z: number; hot: boolean }[] = [];
+  gangs: readonly { x: number; z: number; hot: boolean; friend?: boolean }[] = [];
   /** Other drivers in the room. */
   remotes: RemoteDot[] = [];
   /** Live trains (set each frame by the game). */
@@ -128,6 +128,10 @@ export class Minimap {
   onTravel: (spot: number) => void = () => {};
   /** Travel to any other place: the nearest road to it. */
   onGo: (p: { x: number; z: number }, name: string) => void = () => {};
+  /** Travel to the run-up of a stunt ramp (an index into `ramps`). */
+  onRamp: (ramp: number) => void = () => {};
+  /** Whether fast travel is allowed just now (says why if not). */
+  mayTravel: () => boolean = () => true;
   /** Travel to another driver in your online room. */
   onPlayer: (id: number) => void = () => {};
   /** The room's code for the drivers list header (null in a public room). */
@@ -380,7 +384,7 @@ export class Minimap {
         this.sx = Math.min(s - 12, Math.max(12, this.sx));
         this.sy = Math.min(s - 12, Math.max(12, this.sy));
       }
-      disc(g, this.sx, this.sy, q.hot ? 9 + 1.5 * Math.sin(now / 110) : 8, q.hot ? '#ff3b3b' : '#f4efe6', '☠');
+      disc(g, this.sx, this.sy, q.hot ? 9 + 1.5 * Math.sin(now / 110) : 8, q.friend ? '#3ddc68' : q.hot ? '#ff3b3b' : '#f4efe6', '☠');
     }
     // Other drivers in the room: their heading and name on the radar, or their initial pinned to the rim.
     if (this.big.layers.players) for (const d of this.remotes) {

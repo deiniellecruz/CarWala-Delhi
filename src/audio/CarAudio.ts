@@ -74,6 +74,7 @@ export class CarAudio {
   private muted = false;
   /** Engine and wind dip while a character is talking, so the line is heard. */
   private duckUntil = 0;
+  private duckTo = 1;
   /** Engine off (garage studio): the idle drone, intake and engine loop fade out. */
   hush = false;
   private profile: EngineProfile = { cyl: 4 };
@@ -433,9 +434,12 @@ export class CarAudio {
     void this.loadSamples(ctx);
   }
 
-  /** Lower the car's own noise for `seconds` (a voice line is playing). */
-  duck(seconds: number) {
-    if (this.ctx) this.duckUntil = Math.max(this.duckUntil, this.ctx.currentTime + seconds);
+  /** Lower the car's own noise to `to` of what it is for `seconds` (a voice line is playing). */
+  duck(seconds: number, to: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.duckTo = t < this.duckUntil ? Math.min(this.duckTo, to) : to;
+    this.duckUntil = Math.max(this.duckUntil, t + seconds);
   }
 
   setVolume(v: number) {
@@ -475,8 +479,8 @@ export class CarAudio {
     }
     const wade = 1 - this.under * 0.72;
     this.engineFilter.frequency.setTargetAtTime((350 + rpm * 0.18 + load * 1800) * wade, t, tc);
-    // Voices sit on top of the mix: the engine drops well back while someone talks.
-    const duck = (t < this.duckUntil ? 0.2 : 1) * (this.hush ? 0 : 1);
+    // The engine drops back while someone shouts at the player (how far: Barks.ts).
+    const duck = (t < this.duckUntil ? this.duckTo : 1) * (this.hush ? 0 : 1);
     // Recorded loop for the low and middle revs; the synth fades in as the loop runs out of range.
     // Above the loop's own pitch the rate is compressed (ratio^0.6), so the recording
     // carries the whole rev range without turning into a chipmunk; the synth adds the
@@ -529,7 +533,7 @@ export class CarAudio {
     } else this.squealGain.gain.setTargetAtTime(squeal, t, tc);
     this.squealFilter.frequency.setTargetAtTime(1000 + Math.min(slide, 2) * 300, t, tc);
     this.gravelGain.gain.setTargetAtTime((onDirt / 4) * Math.min(speed / 15, 1) * 0.35 * Math.max(0, 1 - this.under * 3), t, tc);
-    this.windGain.gain.setTargetAtTime(Math.min((speed * speed) / 2500, 1) * 0.25 * (t < this.duckUntil ? 0.2 : 1), t, 0.1);
+    this.windGain.gain.setTargetAtTime(Math.min((speed * speed) / 2500, 1) * 0.25 * (t < this.duckUntil ? this.duckTo : 1), t, 0.1);
     if (this.hornLoop) this.hornLoop.gain.gain.setTargetAtTime(horn ? 0.9 : 0, t, 0.012);
     else this.hornGain.gain.setTargetAtTime(horn ? 0.5 : 0, t, 0.01);
   }

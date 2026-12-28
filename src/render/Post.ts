@@ -1,10 +1,10 @@
 import * as THREE from 'three/webgpu';
 import {
-  pass, renderOutput, uniform, vec2, vec3, vec4, uv, smoothstep, length, mix, float, luminance, mrt, output, velocity,
+  texture, pass, renderOutput, uniform, vec2, vec3, vec4, uv, smoothstep, step, length, mix, float, luminance, mrt, output, velocity,
   Fn, If, Loop, Break, getViewPosition, getScreenPosition, dFdx, dFdy, normalize, cross, abs, dot, reflect, min, max,
   floor, fract, sin, time, pow, mx_noise_float, clamp, textureSize,
 } from 'three/tsl';
-import { wetU, puddleMask } from '../env/Wet';
+import { lineMap, lineU, puddleMask, wetU } from '../env/Wet';
 import { waterSlope } from '../env/Water';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
@@ -15,6 +15,7 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import type { Quality } from '../game/Save';
 import { stillness } from './createRenderer';
 import { wake } from './wake';
+import { MistPass, type Mist } from './MistPass';
 import { pacing } from '../core/pacing';
 
 interface Preset {
@@ -65,6 +66,46 @@ export class Post {
   private bloomNode: ReturnType<typeof bloom> | null = null;
   /** The pipeline and passes in use, to free when it is rebuilt. */
   private owned: { dispose?: () => void }[] = [];
+  /** Smoke and spray of a race, drawn small and laid over the scene (null in the city: nothing of it is built). */
+  private mist: Mist | null = null;
+  setMist(m: Mist | null) {
+    if (m === this.mist) return;
+    this.mist = m;
+    if (this.pipeline) this.build();
+  }
+  /** The air of the race, if there is one. */
+  get air() {
+    return this.mist;
+  }
+  /** Drawn on top of the finished picture, straight to the screen (a race's rear-view mirror). */
+  overlay: (() => void) | null = null;
+
+  /**
+   * A small picture that can take the scene with the shaders already made for the big one: same formats,
+   * same samples a pixel. (`alike` tells when it has to be made again: the quality changed.)
+   */
+  picture(w: number, h: number) {
+    const t = new THREE.RenderTarget(w, h, { type: this.renderer.getOutputBufferType(), samples: this.scenePass?.options.samples ?? this.renderer.samples, depthBuffer: true });
+    t.texture.name = 'output';
+    t.depthTexture = new THREE.DepthTexture(w, h);
+    return t;
+  }
+  get alike() {
+    return `${this.builtFor}|${this.scenePass?.options.samples ?? this.renderer.samples}`;
+  }
+
+  /** The colours the finished picture is given, for a picture laid beside it (without the dark corners). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  graded(rgb: any): any {
+    // AgX is gentle and greyish: an S-curve gives the picture back its depth, with cool shadows and warm lights.
+    const g = this.grade, flat = clamp(rgb, 0, 1);
+    const curve = mix(flat, flat.mul(flat).mul(vec3(3).sub(flat.mul(2))), 0.42);
+    const tone = luminance(curve);
+    const rgb2 = curve.add(mix(vec3(-0.008, 0, 0.014), vec3(0.012, 0.004, -0.012), tone));
+    const sat = mix(vec3(luminance(rgb2)), rgb2, g.saturation);
+    return sat.add(vec3(g.warmth, g.warmth.mul(0.3), g.warmth.mul(-0.6)));
+  }
+
   /** How strongly AO darkens the image (0..1). */
   private aoStrength = uniform(0.85);
 
@@ -133,6 +174,8 @@ export class Post {
   }
 
   private build() {
+    // (Not while a compile is on: it goes on over several frames and needs the pass it began with.)
+    if ((this.rebuild = this.compiling > 0)) return;
     const p = this.preset;
     // The old passes' pictures go back to the graphics chip.
     for (const n of this.owned.splice(0)) n.dispose?.();
@@ -188,27 +231,33 @@ export class Post {
       color = own(traa(color, depth, scenePass.getTextureNode('velocity'), this.camera)) as never;
     }
     let hdr = color;
+    const sceneTex = scenePass.getTextureNode('output');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let air: any = null;
+    if (this.mist) {
+      const m = own(new MistPass(this.mist, this.camera, this.quality === 'low' ? 0.4 : 0.5));
+      this.mist.attach(scenePass.renderTarget.depthTexture as THREE.DepthTexture, this.camera);
+      air = m.getTextureNode('output');
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const under = (c: any) => (air ? vec4(c.rgb.mul(float(1).sub(air.a)).add(air.rgb), c.a) : c);
     if (p.bloom) {
-      this.bloomNode = own(bloom(color, 0.32, 0.45, 0.88));
-      hdr = color.add(this.bloomNode) as typeof color;
+      this.bloomNode = own(bloom(under(color) as never, 0.32, 0.45, 0.88));
+      if (!air) hdr = color.add(this.bloomNode) as typeof color;
     }
     // Rain: reflections in the wet road, then drops on the lens.
-    const sceneTex = scenePass.getTextureNode('output');
     hdr = this.wetReflections(hdr, sceneTex, depth) as never;
-    hdr = this.lensDrops(hdr, sceneTex) as never;
+    if (air) {
+      hdr = under(hdr) as never;
+      if (this.bloomNode) hdr = (hdr as ReturnType<typeof vec4>).add(this.bloomNode) as never;
+    }
+    hdr = this.lensDrops(hdr, sceneTex, air) as never;
     // Tone map + sRGB, then grade in display space.
     // (Water marks itself with an alpha of 0, which bloom covers up; without bloom the lakes would come out black.)
     const out = renderOutput(p.bloom ? hdr : vec4((hdr as ReturnType<typeof vec4>).rgb, 1));
     const g = this.grade;
     const graded = (() => {
-      // AgX is gentle and greyish: an S-curve gives the picture back its depth, with cool shadows and warm lights.
-      const flat = clamp(out.rgb, 0, 1);
-      const curve = mix(flat, flat.mul(flat).mul(vec3(3).sub(flat.mul(2))), 0.42);
-      const tone = luminance(curve);
-      const rgb = curve.add(mix(vec3(-0.008, 0, 0.014), vec3(0.012, 0.004, -0.012), tone));
-      const l = luminance(rgb);
-      const sat = mix(vec3(l), rgb, g.saturation);
-      const warm = sat.add(vec3(g.warmth, g.warmth.mul(0.3), g.warmth.mul(-0.6)));
+      const warm = this.graded(out.rgb);
       const d = length(uv().sub(0.5).mul(vec4(1.15, 1, 0, 0).xy));
       const vig = float(1).sub(smoothstep(0.35, 0.85, d).mul(g.vignette));
       return vec4(warm.mul(vig), 1);
@@ -257,6 +306,8 @@ export class Post {
         const fres = float(0.02).add(pow(float(1).sub(cosV), 5).mul(0.98));
         const pud = puddleMask(wp.xz, wetU.puddle);
         const k = flat.mul(fres).mul(mix(wetU.wet.mul(0.3).add(pud.mul(wetU.wet).mul(0.6)), float(1.15), lake)).min(1).toVar();
+        // (At the circuit only: the dry line doesn't mirror.)
+        if (this.mist) k.mulAssign(float(1).sub(texture(lineMap, wp.xz.sub(lineU.box.xy).mul(lineU.box.zw), 0).r.mul(lineU.k).mul(lineU.on)));
         // Water is never a perfect mirror: a slow sideways wobble (more on the bare wet asphalt).
         const wob = vec2(0).toVar();
         If(k.greaterThan(0.01), () => {
@@ -318,6 +369,20 @@ export class Post {
               res.rgb.addAssign(st.mul(kk).mul(1.4));
             }
           });
+          // Floodlights, lamps of stands and cars are too small for the march above to find. On a circuit's wet asphalt
+          // their glow is looked up where a mirror would show it, and drawn out towards the eye. (Not on the grass.)
+          if (this.mist && glow) If(R.z.lessThan(-0.15).and(lake.lessThan(0.5)), () => {
+            const m = getScreenPosition(R.mul(300), proj), c = res.rgb, sum = vec3(0).toVar();
+            // (Close enough together to be a streak and not a row of lamps, a little broken by the roughness of the road.)
+            const h = fract(sin(dot(floor(uvc.mul(vec2(this.aspect, 1).mul(540))), vec2(127.1, 311.7))).mul(43758.5453)).sub(0.5).mul(0.016);
+            for (const [o, w] of [[-0.03, 0.3], [0, 0.4], [0.03, 0.38], [0.06, 0.34], [0.09, 0.3], [0.125, 0.26], [0.16, 0.2], [0.2, 0.14], [0.24, 0.08]]) {
+              const at = m.sub(vec2(0, h.add(o))).add(wob.mul(1.6));
+              sum.addAssign(glow.sample(at).rgb.mul(step(0, at.y)).mul(step(0, at.x)).mul(step(at.x, 1)).mul(w));
+            }
+            const grass = smoothstep(1.08, 1.25, c.g.div(max(c.r, c.b).add(0.001)));
+            res.rgb.addAssign(sum.mul(flat).mul(wetU.wet).mul(fres.mul(0.9).add(0.09)).mul(mix(0.8, 1.2, pud)).mul(float(1).sub(grass))
+              .mul(float(1).sub(texture(lineMap, wp.xz.sub(lineU.box.xy).mul(lineU.box.zw), 0).r.mul(lineU.k).mul(lineU.on))));
+          });
         });
       });
       return res;
@@ -329,7 +394,7 @@ export class Post {
    * the street behind them upside-down, slide a little and evaporate; two sizes on a grid.
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private lensDrops(hdr: any, sceneTex: any) {
+  private lensDrops(hdr: any, sceneTex: any, air: any = null) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const h21 = (p: any) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
     return Fn(() => {
@@ -357,13 +422,38 @@ export class Post {
           off.addAssign(dv.div(max(r, 0.01)).mul(m).mul(-0.9 / scale));
           mask.assign(max(mask, m));
         }
+        if (air) this.visorStreaks(uvc, off, mask, h21);
         const ruv = uvc.add(off.mul(vec2(1, this.aspect)).mul(0.5));
-        const refr = sceneTex.sample(ruv).rgb;
+        let refr = sceneTex.sample(ruv).rgb;
+        if (air) refr = refr.mul(float(1).sub(air.sample(ruv).a)).add(air.sample(ruv).rgb);
         // Mostly clear water: a light bend of the view, not dark rings.
         res.rgb.assign(mix(res.rgb, refr, mask.mul(0.55)));
       });
       return res;
     })();
+  }
+
+  /**
+   * Water on a visor at speed: beads the wind drives from the middle outwards, each drawing a wet trail
+   * behind it, that let go at the edge. (On the lens of the chase camera there is none of it.)
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private visorStreaks(uvc: any, off: any, mask: any, h21: any) {
+    If(wetU.visor.greaterThan(0.02), () => {
+      const c = vec2(uvc.x.sub(0.5).mul(this.aspect), uvc.y.sub(0.36)).toVar(), r = length(c).toVar(), dir = c.div(max(r, 0.001)).toVar();
+      // Lanes fanning out from where the wind meets the visor.
+      for (const [lanes, seed, sp] of [[44, 5, 0.32], [71, 23, 0.5]] as const) {
+        const a = dir.y.div(abs(dir.x).add(abs(dir.y))).mul(dir.x.sign()).add(dir.x.sign().mul(2)).add(4).mul(lanes / 8).toVar();
+        const lane = floor(a), h = h21(vec2(lane, seed)), h2 = h21(vec2(lane, seed + 9.1));
+        const t = fract(r.mul(1.1).sub(time.mul(wetU.visor.mul(sp).mul(h.mul(0.8).add(0.6)))).add(h2)).toVar();
+        // The head of the bead (t near 1) and the trail it leaves.
+        const across = fract(a).sub(0.5).mul(2), wide = r.mul(0.5).add(0.2);
+        const head = smoothstep(0.93, 0.965, t).mul(smoothstep(1, 0.985, t)), trail = smoothstep(0.35, 0.95, t).mul(smoothstep(0.97, 0.94, t)).mul(0.4);
+        const body = smoothstep(0.75, 0.1, abs(across).div(wide)).mul(head.add(trail)).mul(smoothstep(0.1, 0.3, r)).mul(smoothstep(0, 0.05, wetU.lens.mul(0.75).sub(h))).toVar();
+        off.addAssign(vec2(dir.y.negate(), dir.x).mul(across).mul(body).mul(-0.05));
+        mask.assign(max(mask, body));
+      }
+    });
   }
 
   /** Weather/time can push the grade (e.g. greyer in the rain, warm in dust). */
@@ -393,6 +483,8 @@ export class Post {
   }
 
   applySize() {
+    // (Not under the feet of a compile that goes on over several frames: it is for the pictures as they are.)
+    if ((this.resize = this.compiling > 0)) return;
     const base = Math.min(window.devicePixelRatio || 1, this.preset.pr);
     const pr = Math.max(base, Math.min(2, base * this.extra)) * this.dyn;
     this.renderer.setPixelRatio(pr);
@@ -443,7 +535,7 @@ export class Post {
   private trimAge = 99;
 
   adapt(frameMs: number, dt: number) {
-    if (!this.dynamic || this.busy) return;
+    if (!this.dynamic || this.busy || this.compiling) return;
     // Judge frames against the cadence the loop is holding (see pacing.ts), in 60 Hz terms:
     // at a steady 30 on a 60 Hz screen, a 33 ms frame is on time.
     const norm = (frameMs * (1000 / 60)) / (pacing.divisor * pacing.vsyncMs);
@@ -572,24 +664,45 @@ export class Post {
     }
   }
   private busy = false;
+  /** Compiles under way, and a change of size that waits for them. */
+  private compiling = 0;
+  private resize = false;
+  private rebuild = false;
+  private turn: Promise<void> = Promise.resolve();
 
   /** Compiles the shaders of what the scene (or just `part` of it) holds between `show` and the function it returns. */
   async compile(show: () => () => void, part: THREE.Object3D = this.scene) {
+    // One after another: two at a time would each put back the other's drawing target, and the picture stands still.
+    const before = this.turn;
+    let done!: () => void;
+    this.turn = new Promise((r) => (done = r));
+    await before;
+    try {
+      await this.compileNow(show, part);
+    } finally {
+      done();
+    }
+  }
+
+  private async compileNow(show: () => () => void, part: THREE.Object3D) {
     const r = this.renderer, p = this.scenePass as (NonNullable<typeof this.scenePass> & { _mrt?: THREE.MRTNode | null }) | null;
     // (As PassNode.compileAsync does, but nothing stays set while the game draws in between.)
     if (p) {
+      r.getDrawingBufferSize(this.pixels);
+      // (The size changed since the last frame: the pass gets its new pictures by drawing. Resized here, it would have
+      // none while the compiler asks for their formats, and hold on to the old ones afterwards.)
+      if (p.renderTarget.width !== this.pixels.x || p.renderTarget.height !== this.pixels.y) this.render();
       p.renderTarget.samples = p.options.samples ?? r.samples;
       p.renderTarget.texture.type = r.getOutputBufferType();
-      r.getDrawingBufferSize(this.pixels);
-      p.setSize(this.pixels.x, this.pixels.y);
     }
-    const target = r.getRenderTarget(), mrt = r.getMRT();
+    // (The game draws to the screen, whatever is set just now: the circuit's bake compiles with a target of its own set
+    // over many frames, and taking that for the game's would leave the picture standing still.)
     // (After each step three puts back the target it was called with, the pass's: the game's next frame would be drawn into that.)
     const inner = r as unknown as { _finishPreCompile(): void }, finish = inner._finishPreCompile;
     inner._finishPreCompile = function () {
       finish.call(this);
-      r.setRenderTarget(target);
-      r.setMRT(mrt);
+      r.setRenderTarget(null);
+      r.setMRT(null);
     };
     if (p) {
       r.setRenderTarget(p.renderTarget);
@@ -598,12 +711,16 @@ export class Post {
     const sleep = show();
     const compiled = r.compileAsync(part, this.camera, this.scene);
     sleep();
-    r.setRenderTarget(target);
-    r.setMRT(mrt);
+    r.setRenderTarget(null);
+    r.setMRT(null);
+    this.compiling++;
     try {
       await compiled;
     } finally {
       inner._finishPreCompile = finish;
+      this.compiling--;
+      if (this.rebuild) this.build();
+      if (this.resize) this.applySize();
     }
   }
   private pixels = new THREE.Vector2();
@@ -613,12 +730,17 @@ export class Post {
    * screen passes). Its shaders all go to the driver together; what isn't ready is simply not drawn.
    * Otherwise the first real frame builds them one at a time, with the page frozen for each.
    */
-  private async warmFrame() {
+  private warmFrame() {
+    return this.warmDraw(() => this.render());
+  }
+
+  /** Draws once with all the shaders it needs made at the same time (see warmFrame). */
+  async warmDraw(draw: () => void) {
     const backend = this.renderer.backend as unknown as { createRenderPipeline(o: unknown, promises: Promise<void>[] | null): void };
     const create = backend.createRenderPipeline, pending: Promise<void>[] = [];
     backend.createRenderPipeline = (o, promises) => create.call(backend, o, promises ?? pending);
     try {
-      this.render();
+      draw();
     } finally {
       backend.createRenderPipeline = create;
     }
@@ -634,5 +756,6 @@ export class Post {
     }
     if (this.pipeline) this.pipeline.render();
     else this.renderer.render(this.scene, this.camera);
+    this.overlay?.();
   }
 }

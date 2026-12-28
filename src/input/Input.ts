@@ -6,7 +6,7 @@ export type Control = (typeof CONTROLS)[number];
 
 /** Edge-triggered actions (true only on the frame they're pressed). */
 export const ACTIONS = [
-  'reset', 'camera', 'perf', 'help', 'tuning', 'preset', 'shiftUp', 'shiftDown', 'toggleManual', 'mute', 'nextSpawn',
+  'reset', 'camera', 'perf', 'help', 'tuning', 'preset', 'mirror', 'mute', 'nextSpawn',
   'map', 'garage', 'pause', 'interact', 'weather', 'time',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -27,9 +27,7 @@ export const DEFAULT_KEYS: Record<Control | Action, string[]> = {
   help: ['F1'],
   tuning: ['KeyT'],
   preset: ['KeyP'],
-  shiftUp: ['KeyE'],
-  shiftDown: ['KeyQ'],
-  toggleManual: ['KeyG'],
+  mirror: ['KeyG'],
   mute: ['KeyM'],
   nextSpawn: ['KeyN'],
   map: ['Tab'],
@@ -42,8 +40,8 @@ export const DEFAULT_KEYS: Record<Control | Action, string[]> = {
 
 export const BINDING_LABELS: Partial<Record<Control | Action, string>> = {
   throttle: 'Accelerate', brake: 'Brake / reverse', left: 'Steer left', right: 'Steer right', handbrake: 'Handbrake', horn: 'Horn',
-  nitro: 'Nitro', lookBack: 'Look back', reset: 'Reset car', camera: 'Change camera', shiftUp: 'Gear up', shiftDown: 'Gear down',
-  toggleManual: 'Manual / auto gearbox', mute: 'Mute', map: 'Map', garage: 'Garage', pause: 'Pause menu', interact: 'Start event / ride the metro',
+  nitro: 'Nitro', lookBack: 'Look back', reset: 'Reset car', camera: 'Change camera', mirror: 'Race mirror on / off',
+  mute: 'Mute', map: 'Map', garage: 'Garage', pause: 'Pause menu', interact: 'Start event / ride the metro',
   preset: 'Handling (arcade / simulation / drift)', help: 'Show the controls', perf: 'Show frame rate',
 };
 
@@ -51,16 +49,14 @@ export const BINDING_LABELS: Partial<Record<Control | Action, string>> = {
 const PAD_ACTIONS: Partial<Record<Action, number>> = {
   reset: 3, // Y
   camera: 2, // X
-  shiftUp: 5, // RB
-  shiftDown: 4, // LB
   map: 8, // Back / View
   pause: 9, // Start / Menu
   interact: 12, // D-pad up
-  toggleManual: 13, // D-pad down
+  mirror: 13, // D-pad down
   garage: 14, // D-pad left
 };
 
-const PAD_NAMES: Partial<Record<Control | Action, string>> = { reset: 'Y', camera: 'X', map: 'View', pause: 'Menu', interact: '▲', garage: '◀', handbrake: 'A', nitro: 'B' };
+const PAD_NAMES: Partial<Record<Control | Action, string>> = { reset: 'Y', camera: 'X', map: 'View', pause: 'Menu', interact: '▲', mirror: '▼', garage: '◀', handbrake: 'A', nitro: 'B' };
 
 type PadButton = { pressed: boolean; value: number };
 /** Trigger axes that have been seen at rest (-1): only then is (a + 1) / 2 a trustworthy trigger value. */
@@ -123,6 +119,8 @@ export class Input {
   throttle = 0;
   brake = 0;
   steer = 0;
+  /** The steering asked for right now, -1..1, before keys are ramped into it: the race's steering help does that its own way. */
+  steerKey = 0;
   handbrake = false;
   horn = false;
   nitro = false;
@@ -332,6 +330,7 @@ export class Input {
       for (let i = 0; i < b.length; i++) this.padPrev[i] = b[i].pressed;
     }
 
+    this.steerKey = steerTarget;
     if (this.usingGamepad) {
       this.steer = steerTarget;
     } else {

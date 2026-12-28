@@ -69,7 +69,7 @@ export class TuningPanel {
     return PRESETS[i];
   }
 
-  /** Flip one parameter from the keyboard (e.g. G = manual gearbox). */
+  /** Flip one parameter from the keyboard (e.g. an assist). */
   toggleParam(key: string): boolean {
     const i = this.sim.paramIndex(key);
     const on = this.sim.getParam(i) < 0.5;
@@ -199,6 +199,5 @@ class Telemetry {
     flag(s[S.tc], 'TC', 220);
     flag(s[S.abs], 'ABS', 250);
     flag(s[S.esc], 'ESC', 288);
-    flag(s[S.manual], 'MAN', 326);
   }
 }

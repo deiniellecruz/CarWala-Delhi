@@ -22,12 +22,16 @@ export class CityAudio {
   private listener = { x: 0, z: 0, fx: 0, fz: 1 };
   private active = 0;
   private duckUntil = 0;
+  private duckTo = 1;
   /** Recorded Indian street traffic (horns, engines, voices); the noise bed is the fallback. */
   private street: GainNode | null = null;
 
-  /** Pull the street bed back while a voice line plays. */
-  duck(seconds: number) {
-    if (this.ctx) this.duckUntil = Math.max(this.duckUntil, this.ctx.currentTime + seconds);
+  /** Pull the street bed back to `to` of what it is while a voice line plays. */
+  duck(seconds: number, to: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.duckTo = t < this.duckUntil ? Math.min(this.duckTo, to) : to;
+    this.duckUntil = Math.max(this.duckUntil, t + seconds);
   }
 
   start(ctx: AudioContext, out: GainNode) {
@@ -84,7 +88,7 @@ export class CityAudio {
   setAmbience(traffic: number, crowd: number, rain: number) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const d = t < this.duckUntil ? 0.35 : 1;
+    const d = t < this.duckUntil ? this.duckTo : 1;
     if (this.street) {
       this.street.gain.setTargetAtTime((0.12 + traffic * 0.45) * d, t, 0.3);
       this.bed.gain.setTargetAtTime((0.02 + traffic * 0.05) * d, t, 0.15);

@@ -57,7 +57,6 @@ pub static PARAMS: &[ParamDef] = &[
     boolean!("esc", "Stability control", "Assists", esc),
     float!("countersteer", "Countersteer assist", "Assists", 0.0, 1.0, 0.05, countersteer_assist),
     float!("air_stabilize", "In-air stabiliser", "Assists", 0.0, 6.0, 0.1, air_stabilize),
-    boolean!("manual", "Manual gearbox", "Assists", manual),
     // Tires
     ParamDef {
         key: "compound", label: "Compound", group: "Tires", min: 0.0, max: 4.0, step: 1.0,

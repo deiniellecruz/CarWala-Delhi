@@ -17,17 +17,13 @@ export class Hud {
   private lastNitro = -1;
   private lastNitroOn = false;
   private lastClock = '';
-  private last = { speed: -1, gear: -99, rev: -1, manual: -1, tc: -1, abs: -1, esc: -1 };
-  private gearbox: HTMLDivElement;
-  private modeEl: HTMLSpanElement;
-  /** Clicked gear buttons: +1 up, -1 down. */
-  onShift: (dir: 1 | -1) => void = () => {};
-  onToggleManual: () => void = () => {};
+  private last = { speed: -1, gear: -99, rev: -1, tc: -1, abs: -1, esc: -1 };
+  private buttons: HTMLDivElement;
   onMap: () => void = () => {};
   onGarage: () => void = () => {};
   onControls: () => void = () => {};
   onMenu: () => void = () => {};
-  private keyCaps = ['E', 'G', 'Q', 'Tab', 'V'];
+  private keyCaps = ['Tab', 'V', 'F1', 'Esc'];
   private padShown = false;
 
   constructor(private redline = 7000) {
@@ -56,47 +52,40 @@ export class Hud {
     this.clockEl.innerHTML = '<div class="clk-place"></div><div class="clk-meta"><span class="clk-time"></span><span class="clk-wx"></span></div>';
     document.body.append(this.clockEl);
 
-    // Gear controls on the right, above the speedometer: clickable, and labelled
-    // with the current key bindings (see setGearKeys).
-    this.gearbox = document.createElement('div');
-    this.gearbox.className = 'gearbox';
-    this.gearbox.innerHTML =
-      '<button data-g="up" title="Gear up"><b>▲</b><span>Gear up</span><kbd>E</kbd></button>' +
-      '<button data-g="mode" title="Manual / automatic gearbox"><b class="gb-mode">AUTO</b><span>Gearbox</span><kbd>G</kbd></button>' +
-      '<button data-g="down" title="Gear down"><b>▼</b><span>Gear down</span><kbd>Q</kbd></button>' +
+    // Buttons on the right, above the speedometer: clickable, and labelled
+    // with the current key bindings (see setKeys).
+    this.buttons = document.createElement('div');
+    this.buttons.className = 'hud-buttons';
+    this.buttons.innerHTML =
       '<button data-g="map" title="Map and fast travel"><b>⌖</b><span>Map</span><kbd>Tab</kbd></button>' +
       '<button data-g="garage" title="Garage: cars, upgrades, paint, repair"><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9h-4v-7H7v7H3z" fill="currentColor"/><path d="M8 15h8v2H8zm0 3h8v2H8z" fill="currentColor"/></svg></b><span>Garage</span><kbd>V</kbd></button>' +
       '<button data-g="controls" title="Show the controls"><b>?</b><span>Controls</span><kbd>F1</kbd></button>' +
       '<button data-g="menu" title="Pause: events, settings, save"><b>☰</b><span>Menu</span><kbd>Esc</kbd></button>';
-    this.modeEl = this.gearbox.querySelector('.gb-mode')!;
-    this.gearbox.addEventListener('click', (e) => {
+    this.buttons.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('button');
       if (!b) return;
       b.blur(); // keep keyboard focus on the game
-      if (b.dataset.g === 'up') this.onShift(1);
-      else if (b.dataset.g === 'down') this.onShift(-1);
-      else if (b.dataset.g === 'map') this.onMap();
+      if (b.dataset.g === 'map') this.onMap();
       else if (b.dataset.g === 'garage') this.onGarage();
       else if (b.dataset.g === 'controls') this.onControls();
       else if (b.dataset.g === 'menu') this.onMenu();
-      else this.onToggleManual();
     });
-    document.body.append(this.gearbox);
+    document.body.append(this.buttons);
 
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'toast';
     document.body.append(hud, this.toastEl);
   }
 
-  /** Shows the bound keys on the gear buttons (first binding of each). */
-  setGearKeys(up: string[], down: string[], mode: string[], map: string[] = [], garage: string[] = [], help: string[] = [], menu: string[] = []) {
+  /** Shows the bound keys on the buttons (first binding of each). */
+  setKeys(map: string[] = [], garage: string[] = [], help: string[] = [], menu: string[] = []) {
     const name = (c: string[]) => (c[0] ? keyName(c[0]) : '–');
-    // Button order: up, mode, down, map, garage, controls, menu.
-    this.keyCaps = [name(up), name(mode), name(down), name(map), name(garage), name(help), name(menu)];
+    // Button order: map, garage, controls, menu.
+    this.keyCaps = [name(map), name(garage), name(help), name(menu)];
     this.showCaps();
   }
 
-  /** Controller in use: the buttons show its layout (RB, D-pad down, LB, View) instead of keys. */
+  /** Controller in use: the buttons show its layout (View, D-pad left) instead of keys. */
   setPad(pad: boolean) {
     if (pad === this.padShown) return;
     this.padShown = pad;
@@ -104,13 +93,13 @@ export class Hud {
   }
 
   private showCaps() {
-    const caps = this.padShown ? ['RB', '▼', 'LB', '⧉', '◀', '–', '☰'] : this.keyCaps;
-    const titles = this.padShown ? ['RB', 'D-pad down', 'LB', 'View button', 'D-pad left', '', 'Menu button'] : [];
-    this.gearbox.querySelectorAll('kbd').forEach((k, i) => {
+    const caps = this.padShown ? ['⧉', '◀', '–', '☰'] : this.keyCaps;
+    const titles = this.padShown ? ['View button', 'D-pad left', '', 'Menu button'] : [];
+    this.buttons.querySelectorAll('kbd').forEach((k, i) => {
       k.textContent = caps[i];
       k.title = titles[i] ?? '';
     });
-    this.gearbox.classList.toggle('pad', this.padShown);
+    this.buttons.classList.toggle('pad', this.padShown);
   }
 
   /** Small map-data credit (OpenStreetMap's ODbL requires it to be visible). */
@@ -160,15 +149,9 @@ export class Hud {
       last.speed = speed;
     }
     const gear = state[S.shifting] > 0.5 ? 0 : state[S.gear];
-    const manual = state[S.manual];
-    if (gear !== last.gear || manual !== last.manual) {
-      this.gearEl.textContent = (gear < 0 ? 'R' : gear === 0 ? 'N' : String(gear)) + (manual > 0.5 ? 'M' : '');
+    if (gear !== last.gear) {
+      this.gearEl.textContent = gear < 0 ? 'R' : gear === 0 ? 'N' : String(gear);
       last.gear = gear;
-      if (manual !== last.manual) {
-        this.modeEl.textContent = manual > 0.5 ? 'MAN' : 'AUTO';
-        this.gearbox.classList.toggle('manual', manual > 0.5);
-      }
-      last.manual = manual;
     }
     const rev = Math.round(Math.min(state[S.rpm] / this.redline, 1) * 100);
     if (rev !== last.rev) {

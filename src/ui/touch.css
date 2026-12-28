@@ -72,7 +72,7 @@ body.in-menu :is(.touch-bar, .touch-btn), body.in-map :is(.touch-bar, .touch-btn
 @media (prefers-reduced-motion: reduce) { .turn-phone svg { animation: none !important; rotate: -90deg; } }
 
 /* The HUD round the thumbs. */
-.touch-ui .gearbox { display: none; }
+.touch-ui .hud-buttons { display: none; }
 .touch-ui .coins { top: 14px; left: calc(16px + env(safe-area-inset-left)); font-size: 22px; }
 .touch-ui .coin-pop { top: 42px; left: calc(16px + env(safe-area-inset-left)); }
 .touch-ui .minimap { left: calc(14px + env(safe-area-inset-left)); top: 46px; bottom: auto; scale: 0.5; transform-origin: left top; pointer-events: auto; }

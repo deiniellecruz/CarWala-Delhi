@@ -148,15 +148,18 @@ You want `200`, `content-encoding: br` **exactly once**, and `content-length: 10
 
 Render's free plan is out: it has no disk, so every account and record would be lost at each restart.
 
-The server itself is tiny: 9 MB of memory in a test with 16 drivers. **What it uses is traffic**, because each driver is sent everyone's position 30 times a second:
+The server is small: 9 to 14 MB of memory. Two things limit it, traffic and processor time. Measured on a laptop with drivers on a bad connection; the traffic includes an estimate for message headers:
 
-| Room | Server sends, per hour of play | Hours a month before Fly's $5 runs out |
-| --- | --- | --- |
-| 2 drivers | 0.08 GB | about 640 |
-| 4 drivers | 0.3 GB | about 170 |
-| 16 drivers (full) | 4.6 GB | about 11 |
+| Full room | Each driver is sent | Server sends, per hour of play | Hours a month before Fly's $5 runs out |
+| --- | --- | --- | --- |
+| Circuit race, 10 drivers | 7 to 8 KB/s | 0.34 GB | about 150 |
+| Free roam, 16 drivers | 7 KB/s | 0.5 GB | about 100 |
 
 (At $0.04 per GB from Singapore, after paying for an always-on machine and disk.)
+
+**Processor time is what runs out first.** One full race room took about 5% of one laptop core, four took 20%, and more while the laptop was busy. Fly's shared processor gives 6.25% of a core for good, and more only from a balance saved up while idle ([how it works](https://docs.fly.io/machines/cpu-performance)). So count on **about one full race room at a time** on the smallest machine; more work for a while, then cars get jerky. This has not been tried on Fly.
+
+**The site and the server must go out together.** An older copy of the game can still play free roam on a new server, but circuit races need both to be new. Never set `CARWALA_TRACK_LENGTH` on a public server: it shortens the lap for tests.
 
 ### B1. Fly.io, step by step
 
@@ -233,7 +236,7 @@ The Dockerfile and `fly.toml` have not been run; building them needs downloads t
 
 1. In Vercel: **Settings → Environment Variables**. Add `VITE_SERVER` = `https://YOUR-APP-NAME.fly.dev`, with `https://` and **no slash at the end**. Tick Production, and Preview if you want it there.
 2. Go to **Deployments → ⋯ → Redeploy**. The address is built into the code, so nothing changes until you do.
-3. Open the site in two different browsers, go **Online → Quick play** in both, and check that each sees the other car. Then make a private room and open its invite link.
+3. Open the site in two different browsers, go **Online → Free roam → Quick play** in both, and check that each sees the other car. Do the same with **Circuit race**. Then make a private room and open its invite link.
 4. Finish an event, run `fly apps restart YOUR-APP-NAME`, and check the leaderboard still has your time. That proves the disk works.
 
 The browser talks to the server directly, so multiplayer uses none of Vercel's 100 GB. Because the page is https, the game opens the room over `wss://` by itself.
@@ -280,7 +283,7 @@ In the order I would do them:
    - a small code change: a `VITE_MAPS` address put in front of `/maps/` in `src/world/mapJson.ts`, `src/world/delhi/DelhiWorld.ts` (the two tile addresses) and `src/world/Airport.ts`. Don't use a Vercel rewrite for this: the data would still pass through Vercel and count.
 2. **Or move the whole game to Cloudflare Pages.** Static requests there are free and unlimited, up to 20,000 files of 25 MB each, and we have 2,566 files with the largest at 2.6 MB. Test the compressed `.bin` headers there first.
 3. **Vercel Pro** is $20 a month. You need it anyway if the game ever makes money, but see the voices below.
-4. **Server:** paying Fly or Railway about $5 a month comes first. After that, cut the traffic (send positions less often, or in a compact format) before buying anything bigger.
+4. **Server:** paying Fly or Railway about $5 a month comes first. After that comes a machine with more processor time (positions already travel in a compact format).
 
 ## Decide before going public
 
@@ -288,7 +291,7 @@ In the order I would do them:
 - [ ] **Show the voice credit in the game.** That licence asks for credit, and today it is only in the README. One line on the title or Settings screen is enough: Piper voices Pratham and Priyamvada, CC BY-NC-SA 4.0.
 - [ ] **Street language.** The default is "Full gaali (18+)". For a public link, consider starting on Clean or Dilli, or asking age first.
 - [ ] **Strangers and chat.** Quick play puts strangers in one room with open chat, and there is no report button or word filter. Private rooms only is the safe way to start.
-- [ ] **Open sign-up.** Anyone can create accounts with no limit on how many. Fine among friends; add a limit per address before sharing widely.
+- [ ] **Open sign-up.** New accounts are limited for the whole server (100 at once, then 5 a second), but not per address. Fine among friends; add a limit per address before sharing widely.
 - [ ] **Online voices.** If a voice clip fails to load, the line's text goes to Google Translate's free web voice, which has no public agreement behind it. Consider having that off by default.
 - [x] **Licence.** MIT for the code, CC BY 4.0 for the models. The voices, map data, music and fonts keep their own terms (see the README).
 

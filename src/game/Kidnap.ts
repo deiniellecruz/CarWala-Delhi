@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
 import type { Game } from './Game';
 import type { EventDef } from './events';
+import type { Job, JobNews } from './job';
 import { newOwned, returnLoan } from './Save';
 import { S } from '../sim/SimBridge';
 import { carById } from '../cars/catalog';
-import type { Man } from '../city/Gangs';
+import type { Man } from '../city/gangTypes';
 
 /** What the job wants next: drive to him, stop beside him, the goons are at it, drive to the hideout, stop there. */
 type Stage = 'drive' | 'stop' | 'grab' | 'run' | 'park';
@@ -22,7 +23,7 @@ const LINES = {
  * van stops by him, the door slides, he is bundled in; his men open fire, their black Fortuner gives chase,
  * and the van makes for the hideout. (Everyone in it is a grown man who can take a joke.)
  */
-export class Kidnap {
+export class Kidnap implements Job {
   stage: Stage = 'drive';
   /** Why it went wrong. */
   why = '';
@@ -98,6 +99,11 @@ export class Kidnap {
     this.game.barks.line(l[this.said++ % l.length], who);
   }
 
+  /** (Out of the picture while he is being bundled in.) */
+  get gate() {
+    return this.stage !== 'stop' && this.stage !== 'grab';
+  }
+
   /** What to tell the player: a headline and what to do. */
   get brief(): string {
     switch (this.stage) {
@@ -110,7 +116,7 @@ export class Kidnap {
   }
 
   /** Runs the scene; says when he is in the van, when the job is done and when it has gone wrong. */
-  update(dt: number): 'in' | 'done' | 'failed' | 'shaken' | null {
+  update(dt: number): JobNews {
     const g = this.game, p = g.car.position, v = Math.abs(g.sim.curr[S.speed]);
     this.open += Math.max(-dt * 2.6, Math.min(dt * 3.2, (this.wantOpen ? 1 : 0) - this.open));
     this.door.visible = this.open > 0.01;

@@ -4,369 +4,12 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Edge, RoadGraph, Sample } from '../world/delhi/RoadGraph';
 import { CLOTHES, SAREES, SCHOOL_BOTTOMS, SCHOOL_TOPS, SKIN_TONES, TROUSERS, TURBANS } from './meshes';
 import { footing, G as GEST, GESTURES, gesturePose, handAt, reach, SHOULDER } from './gestures';
-import { Social, TRAIT, type Scene } from './social';
+import { Social, TRAIT } from './social';
 import { flushInstances } from '../render/instancing';
 import { FACES, FEATURE, makeLook, People, peopleLod, peopleShadow, TYPES, type Look as Figure } from './people';
-import { distanceFade, fells, FightDirector, fitToFight, FOLDED, INJURY, injurable, J, LEG, lineBlocked, moveAmount, nextBeat, NJ, onFoot, packStain, paceHurt, phaseRate, runBlend, SHIN, THIGH, threatens, walkPose, woundFor, WOUNDS, type BlowKind, type Harm, type OnFoot } from './crowdLogic';
-
-const CAP = 560;
-/** Puffs of dust and flying chappals at once. */
-const BITS = 96;
-const SPAWN_MIN = 16;
-const SPAWN_MAX = 105;
-/** Beyond this, people leave as soon as nobody can see them. */
-const DESPAWN = 140;
-/** Faded out completely by here (and dropped): nobody vanishes at the edge of the crowd. */
-const GONE = 152;
-/** Seconds to fade someone in or out when it has to happen in plain view. */
-const FADE = 0.55;
-/** In plain view, new people only appear this far off (faded in); a bit nearer while the crowd is thin (open roads). */
-const SPAWN_SEEN = 70;
-const SPAWN_THIN = 50;
-/** Line-of-sight tests per frame (each walks the line through the building grid). */
-const LOS_BUDGET = 40;
-/**
- * A zero that is a double (-0 is never a small integer to V8). Numeric fields that will hold
- * fractions start with it, so the object's shape is fixed from the start: a field first set to
- * integer 0 changes the shape of every person the first time it takes a fraction (the first
- * fight, the first person knocked down), which throws the crowd's code back to the slow
- * interpreter for a few frames: a visible hitch. -0 behaves as 0 in all the sums here.
- */
-const D0 = -0;
-/** Walkable edges looked at a frame when rebuilding the list of streets near the player. */
-const SCAN_SLICE = 400;
-/** People looked at a frame when searching for a street fight, and onlookers asked a time. */
-const SEEK_SLICE = 12;
-const RECRUIT_ASK = 5;
-
-/** What a fight move is, as stored on the fighter. */
-const BLOW: Record<BlowKind, number> = { shove: 0, punch: 1, swing: 2, point: 3 };
-
-interface Fight {
-  id: number;
-  kind: 'street' | 'roadrage';
-  /** Where it is: the ring of onlookers forms round this. */
-  x: number;
-  z: number;
-  a: Ped;
-  /** The other fighter, or null: a lone driver shouting at the player. */
-  b: Ped | null;
-  watchers: Ped[];
-  /** Seconds in the current stage. */
-  t: number;
-  /** 0 closing in, 1 face-off (shouting, shoves), 2 brawl, 3 pulled apart. */
-  stage: 0 | 1 | 2 | 3;
-  faceoff: number;
-  dur: number;
-  beat: number;
-  bark: number;
-  recruit: number;
-  /** Which way the pair circles. */
-  orbit: number;
-  /** Whose go it is. */
-  turn: number;
-}
-
-export interface Ped {
-  slot: number;
-  edge: Edge;
-  s: number;
-  dir: 1 | -1;
-  lat: number;
-  latTarget: number;
-  speed: number;
-  walk: number;
-  phase: number;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  /** >0: lying on the ground after being hit. */
-  down: number;
-  dodge: number;
-  idle: number;
-  crossing: boolean;
-  /** >0: running after the player, shouting. */
-  chase: number;
-  /** Kurta and braid (else shirt and trousers). */
-  fem: boolean;
-  /** Man in kurta-pyjama instead of shirt and trousers. */
-  kurta: boolean;
-  /** Sikh man: beard and turban. */
-  sikh: boolean;
-  /** Woman in a saree (else kurta, when fem). */
-  saree: boolean;
-  /** child: schoolkid ~0.62 scale; old: grey hair, a stoop, sometimes a stick. */
-  age: 'adult' | 'child' | 'old';
-  stick: boolean;
-  /** Height scale and body mass (kg). */
-  size: number;
-  kg: number;
-  /** Thrown by a car: velocity, hip height (world y), ground height, tumble about the hips. Also a fighter's knock-back. */
-  vx: number;
-  vy: number;
-  vz: number;
-  hipY: number;
-  gy: number;
-  /** Thrown: body orientation and angular velocity (world, rad/s). */
-  ori: THREE.Quaternion;
-  w: THREE.Vector3;
-  /** Joint angles now (see J), eased toward the pose of the moment. */
-  j: Float32Array;
-  /** The sprawl they end up in after a fall (picked at the hit). */
-  sprawl: Float32Array;
-  /** Body width: thin to heavy (scales x and, less, z). */
-  build: number;
-  /** >0: shoved by a slow car, stumbling back. */
-  stagger: number;
-  /** >0: limping after getting up. */
-  hurt: number;
-  /** Injured by a gangster: where (1 on, see WOUNDS; 0 not). The stain stays; the rest lasts as long as `hurt`. */
-  wound: number;
-  /** The stain: its spot (packStain), its radius now and once it has soaked in (m). */
-  stain: number;
-  soak: number;
-  soakTo: number;
-  /** How bent over they are with it (rad), eased. */
-  hunch: number;
-  /** Has touched the ground since being thrown. */
-  landed: boolean;
-  /** Left normal of the edge where they last walked (world), to turn sideways steps into offsets. */
-  nx: number;
-  nz: number;
-
-  /** Drawn opacity (dithered), and whether it is rising (1), falling (-1, dropped at 0) or steady. */
-  alpha: number;
-  fadeDir: number;
-  /** Last frame's position, smoothed velocity and ground speed: the legs move with what the body actually does. */
-  ox: number;
-  oz: number;
-  mvx: number;
-  mvz: number;
-  gs: number;
-  /** 0 walk … 1 run, eased. */
-  gait: number;
-  /** Hip drop from the walk cycle (m, ≤ 0), so the planted foot stays on the ground. */
-  bob: number;
-  /** Eased kerb height under them. */
-  kerb: number;
-  /** >0: at the kerb looking both ways before crossing; how long they've waited for a gap. */
-  wait: number;
-  waited: number;
-  /** Crossing with traffic coming: hurry. */
-  hurry: boolean;
-  /** >0: has seen the car coming, about to jump aside. */
-  react: number;
-  /** Sidestep round a post or a parked car (added to the lateral target) and for how long. */
-  avoid: number;
-  avoidT: number;
-  /** The street they turn into at the coming corner (picked a few metres early, to round the corner). */
-  next: Edge | null;
-  nextDir: 1 | -1;
-  nextLat: number;
-  corner: number;
-  /** Heading to turn to when not walking anywhere (NaN: keep), and whether to face it even while moving. */
-  want: number;
-  face: boolean;
-
-  /** In a fight: 1 fighting, 2 watching; 3: frozen and fading (lost their street at a map seam). */
-  role: 0 | 1 | 2 | 3;
-  fight: Fight | null;
-  /** Onlooker's business: 0 hands on hips, 1 filming, 2 shouting, 3 arms folded, 4 pulling a fighter away. */
-  act: number;
-  /** 0/1: which fighter a puller holds back. */
-  pull: number;
-  ringA: number;
-  ringR: number;
-  /** The fight move under way: time left, length, kind (BLOW), when it lands (0..1), landed yet, which arm. */
-  atk: number;
-  atkLen: number;
-  atkKind: number;
-  atkAt: number;
-  atkHit: boolean;
-  atkSide: number;
-  /** >0: reeling from a blow (knock-back in vx, vz); >0: ducking a swing. */
-  struck: number;
-  duck: number;
-  /** >0: running away (the player drove at them), along (fleeX, fleeZ). */
-  flee: number;
-  fleeX: number;
-  fleeZ: number;
-  /** Road rage: their car door, where they go back to (and get in) when it's over. */
-  home: { x: number; z: number; yaw: number } | null;
-  homeT: number;
-  homeRun: boolean;
-  /** The last fight they decided about (so they're asked once). */
-  seenFight: number;
-  /** Ground height under them while off the footpath. */
-  yT: number;
-  removed: boolean;
-
-  // --- With other people (social.ts) ---
-  /** What sort of person (TRAIT bits). */
-  trait: number;
-  /** What they are part of, as which part, which of its steps they're at (and for how long; how long this one lasts). */
-  scene: Scene | null;
-  part: number;
-  step: number;
-  stepT: number;
-  hold: number;
-  /** The gesture they're making (gestures.ts, 0: none), for how long now, and until when. */
-  g: number;
-  gT: number;
-  gLen: number;
-  /** Their place in the scene and the way they face there; got there. */
-  goX: number;
-  goY: number;
-  goZ: number;
-  goYaw: number;
-  set: boolean;
-  /** Pushed off the straight line there by people in the way; a walker in company: pushed off their place in it. */
-  shX: number;
-  shZ: number;
-  /** How long they've been on the way there. */
-  late: number;
-  /** Looking at: 0 nothing special, 1 a point, 2 a person, 3 the player's car. */
-  gaze: number;
-  gazeAt: Ped | null;
-  gazeX: number;
-  gazeY: number;
-  gazeZ: number;
-  /** Whose hand (or back, or feet) theirs goes to; or the point it goes to. */
-  partner: Ped | null;
-  handX: number;
-  handY: number;
-  handZ: number;
-  /** In the hand: 1 a cup of tea, 2 a leaf bowl. */
-  cup: number;
-  /** >0: just startled; has just talked to somebody (asks for nothing yet); has just taken notice of the car. */
-  shock: number;
-  met: number;
-  seen: number;
-  /** Has a thing to say to the driver (1); at a counter: 10 + the place there. */
-  angry: number;
-  /** The last gathering they decided about. */
-  saw: number;
-  /** Walking slower or faster than usual (on the phone, late). */
-  pace: number;
-  /** Which way they stand while they stand about (NaN: as they stopped). */
-  stand: number;
-  /** In company: who they walk with (and which of them they are), how many walk with them; whose hand they hold. */
-  lead: Ped | null;
-  rank: number;
-  leads: number;
-  hand: Ped | null;
-  /** Their place beside (left) and before the one they walk with, and until when they fall in behind (something in the way). */
-  off: number;
-  gap: number;
-  fold: number;
-  /** Eased: back bent (rad), shoulder turned in passing and to where, how far into sitting or crouching (0..1), and with it how far the hips are down and behind the feet (m). */
-  bow: number;
-  twist: number;
-  twistTo: number;
-  low: number;
-  sink: number;
-  back: number;
-}
-
-interface Look {
-  fem: boolean;
-  kurta: boolean;
-  sikh: boolean;
-  saree: boolean;
-  age: Ped['age'];
-  stick: boolean;
-  size: number;
-  build: number;
-  kg: number;
-}
-
-/**
- * Made by a constructor, field by field: V8 keeps an object literal of more than 128 fields as a hash table,
- * and everything the crowd does with people then takes four times as long. Fractional fields start as D0
- * (see there); the rest are whole numbers, flags or objects.
- */
-interface Person extends Ped {}
-class Person {
-  constructor(slot: number, edge: Edge, s: number, x: number, y: number, z: number, yaw: number, look: Look, walk: number, phase: number) {
-    this.slot = slot; this.edge = edge; this.s = s; this.dir = 1; this.lat = D0; this.latTarget = D0; this.speed = walk; this.walk = walk;
-    this.phase = phase; this.x = x; this.y = y; this.z = z; this.yaw = yaw; this.down = D0; this.dodge = D0; this.idle = D0; this.crossing = false;
-    this.chase = D0; this.fem = look.fem; this.kurta = look.kurta; this.sikh = look.sikh; this.saree = look.saree; this.age = look.age;
-    this.stick = look.stick; this.size = look.size; this.build = look.build; this.kg = look.kg; this.vx = D0; this.vy = D0; this.vz = D0;
-    this.hipY = D0; this.gy = D0; this.ori = new THREE.Quaternion(); this.w = new THREE.Vector3(); this.j = new Float32Array(NJ);
-    this.sprawl = new Float32Array(NJ); this.stagger = D0; this.hurt = D0; this.wound = 0; this.stain = 0; this.soak = D0; this.soakTo = D0;
-    this.hunch = D0; this.landed = false; this.nx = D0; this.nz = D0; this.alpha = D0; this.fadeDir = 0; this.ox = x; this.oz = z; this.mvx = D0;
-    this.mvz = D0; this.gs = D0; this.gait = D0; this.bob = D0; this.kerb = D0; this.wait = D0; this.waited = D0; this.hurry = false; this.react = D0;
-    this.avoid = D0; this.avoidT = D0; this.next = null; this.nextDir = 1; this.nextLat = D0; this.corner = D0; this.want = NaN; this.face = false;
-    this.role = 0; this.fight = null; this.act = 0; this.pull = D0; this.ringA = D0; this.ringR = D0; this.atk = D0; this.atkLen = D0;
-    this.atkKind = 0; this.atkAt = 0.5; this.atkHit = false; this.atkSide = 1; this.struck = D0; this.duck = D0; this.flee = D0; this.fleeX = D0;
-    this.fleeZ = D0; this.home = null; this.homeT = D0; this.homeRun = false; this.seenFight = -1; this.yT = y; this.removed = false; this.trait = 0;
-    this.scene = null; this.part = 0; this.step = 0; this.stepT = D0; this.hold = D0; this.g = 0; this.gT = D0; this.gLen = Infinity; this.goX = x;
-    this.goY = y; this.goZ = z; this.goYaw = yaw; this.set = false; this.late = D0; this.shX = D0; this.shZ = D0; this.gaze = 0; this.gazeAt = null; this.gazeX = D0;
-    this.gazeY = D0; this.gazeZ = D0; this.partner = null; this.handX = D0; this.handY = D0; this.handZ = D0; this.cup = 0; this.shock = D0;
-    this.met = D0; this.seen = D0; this.angry = 0; this.saw = -1; this.pace = 0.5; this.stand = NaN; this.lead = null; this.rank = 0; this.leads = 0;
-    this.hand = null; this.off = D0; this.gap = D0; this.fold = D0; this.bow = D0; this.twist = D0; this.twistTo = D0; this.low = D0; this.sink = D0;
-    this.back = D0;
-  }
-}
-
-/** Sidesteps tried round something in the way. */
-const AVOID = [0.7, -0.7, 1.3, -1.3];
-/** How close (m, middle to middle) people come to each other on a footway. */
-const PERSONAL = 0.62;
-/** Colours the crowd's logic doesn't choose: hair, saree blouses, shoes, chappals. */
-const HAIR = [0x17120f, 0x1d1512, 0x120f0e, 0x2a1c14];
-const PACKS = [0x24305f, 0x8e2a2a, 0x2a4a3a, 0x1d1f22, 0xc05a1c], OFFICE = [0xdfe6f0, 0xf4f4f2, 0xbcd0e4, 0xe8dcc8, 0xc8b8d4], DARK = [0x2d3440, 0x1d1f22, 0x3a3a44, 0x4a4033];
-const KHAKI = 0xb59a68, DENIM = [0x3a5078, 0x2c3c5c, 0x5a78a8], BOXES = [0xd8501c, 0xb8202c, 0x1f7a4a];
-const BLOUSES = [0x1f4f3f, 0x6a1c2a, 0x15161a, 0xb8862b, 0x24305f, 0x8c2a6a, 0xe8d8b8];
-const SHOES = [0x201612, 0x3a2418, 0x15161a, 0x4a3323, 0xc9c9c4];
-const CHAPPALS = [0x4a2f1c, 0x6a4a2a, 0x2a1d16, 0x15161a, 0x8a5a2a];
-/** Seconds of the down time spent getting up (sit, kneel, stand). */
-const GETUP = 1.9;
-/** An arm's joints: shoulder, elbow, splay. */
-const LEFT = [J.shL, J.elL, J.asL] as const, RIGHT = [J.shR, J.elR, J.asR] as const;
-/** Hurt by a gangster and not over it yet. */
-const injured = (p: Ped) => p.wound > 0 && p.hurt > 0;
-/** How long getting up takes this one. */
-const rising = (p: Ped) => (injured(p) ? INJURY.rise : GETUP);
-/** Injured people keep this far from the gang (m). */
-const SHY = 25;
-
-interface Bit {
-  kind: 'dust' | 'chappal' | 'cup';
-  x: number; y: number; z: number;
-  vx: number; vy: number; vz: number;
-  gy: number; yaw: number; roll: number; spin: number;
-  age: number; life: number; size: number;
-  c: THREE.Color;
-}
-
-/** A vehicle people step round or wait for (the traffic's agents). */
-export interface CrowdVehicle {
-  kind?: string;
-  /** >0: held up for so many seconds (someone at the window of an auto). */
-  stun?: number;
-  crashed?: boolean;
-  x: number;
-  z: number;
-  yaw: number;
-  speed?: number;
-  /** Half extents: width, height, length. */
-  half: ArrayLike<number>;
-}
-
-const G = 9.81;
-const HIP = 0.9;
-
-export interface CrowdEvents {
-  /** A shout from (x, z); `who` picks the voice (default: a passer-by). */
-  bark(ev: 'pedDodge' | 'pedHit' | 'thelaHit' | 'fightShout' | 'fightCrowd' | 'fightScatter' | 'greet' | 'bargain' | 'chai' | 'hail' | 'crowd' | 'help', x: number, z: number, who?: string): void;
-  hit(): void;
-  /** Someone hit the ground hard (landing speed m/s), for a thud; also a punch or shove landing. */
-  thud?(v: number, x: number, z: number): void;
-  /** Impulse (N·s) on the car at a point from hitting someone, and the car's Δv. */
-  carImpulse(ix: number, iz: number, px: number, pz: number, dv: number): void;
-}
+import { distanceFade, fells, FightDirector, fitToFight, FOLDED, INJURY, injurable, J, LEG, lineBlocked, moveAmount, NJ, onFoot, packStain, paceHurt, phaseRate, runBlend, SHIN, THIGH, walkPose, woundFor, WOUNDS, type Harm, type OnFoot } from './crowdLogic';
+import { CrowdFights } from './CrowdFights';
+import { AVOID, type Bit, BITS, BLOUSES, BLOW, BOXES, CAP, CHAPPALS, type CrowdEvents, type CrowdVehicle, D0, DARK, DENIM, DESPAWN, FADE, type Fight, G, GETUP, GONE, HAIR, HIP, injured, KHAKI, LEFT, type Look, LOS_BUDGET, OFFICE, PACKS, type Ped, Person, PERSONAL, RIGHT, rising, SCAN_SLICE, SHOES, SHY, SPAWN_MAX, SPAWN_MIN, SPAWN_SEEN, SPAWN_THIN } from './crowdTypes';
 
 /**
  * Pedestrians: walk footpaths and lane edges (Old Delhi lanes have no
@@ -380,6 +23,8 @@ export interface CrowdEvents {
  * move, so feet stay planted.
  */
 export class Crowd {
+  /** Fights in the street (CrowdFights.ts). */
+  readonly brawls = new CrowdFights(this);
   readonly root = new THREE.Group();
   density = 1;
   peds: Ped[] = [];
@@ -424,7 +69,7 @@ export class Crowd {
   private all: THREE.InstancedMesh[];
   private free: number[] = [];
   private tmp: Sample = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
-  private tmp2: Sample = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+  tmp2: Sample = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   private m4 = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private q2 = new THREE.Quaternion();
@@ -472,20 +117,20 @@ export class Crowd {
   private toL = new Float32Array(3);
   private toR = new Float32Array(3);
   private cups: THREE.InstancedMesh;
-  private solidB = (x: number, z: number) => this.graph.inBuilding(x, z);
-  private fights: Fight[] = [];
-  private fightId = 0;
-  private director: FightDirector;
+  solidB = (x: number, z: number) => this.graph.inBuilding(x, z);
+  fights: Fight[] = [];
+  fightId = 0;
+  director: FightDirector;
   /** The search for a street fight in progress (seekFight). */
-  private seek = { on: false, i: 0, start: 0, a: null as Ped | null, b: null as Ped | null, lone: null as Ped | null, score: -1, loneScore: -1 };
+  seek = { on: false, i: 0, start: 0, a: null as Ped | null, b: null as Ped | null, lone: null as Ped | null, score: -1, loneScore: -1 };
   /** Random numbers (seeded in the headless tests, Math.random in the game). */
   rnd: () => number;
-  private honkAge = 99.5;
-  private honkX = D0;
-  private honkZ = D0;
+  honkAge = 99.5;
+  honkX = D0;
+  honkZ = D0;
 
   graph: RoadGraph;
-  private events: CrowdEvents;
+  events: CrowdEvents;
 
   constructor(graph: RoadGraph, events: CrowdEvents, rnd: () => number = Math.random) {
     // Plain fields rather than parameter properties, so scripts/crowd-sim.ts can run this file in Node.
@@ -574,11 +219,11 @@ export class Crowd {
         q.landed = k === 1;
       }
     // A fight: two fighters per kind of blow (and one reeling, one ducking), and every kind of onlooker.
-    const f = this.begin('street', add('man'), add('man'), 0.5, -500.5);
+    const f = this.brawls.begin('street', add('man'), add('man'), 0.5, -500.5);
     f.stage = 2;
     for (let k = 0; k <= 4; k++) {
       const q = add('woman');
-      this.enlist(q, f, 1);
+      this.brawls.enlist(q, f, 1);
       q.atk = 0.3;
       q.atkLen = 0.5;
       q.atkKind = k;
@@ -587,7 +232,7 @@ export class Crowd {
     }
     for (let act = 0; act <= 4; act++) {
       const q = add();
-      this.enlist(q, f, 2);
+      this.brawls.enlist(q, f, 2);
       q.act = act;
       q.face = true;
       q.pull = act === 4 ? 1 : 0;
@@ -787,7 +432,7 @@ export class Crowd {
   }
 
   /** No longer with the others. */
-  private leave(p: Ped) {
+  leave(p: Ped) {
     if (p.lead) p.lead.leads--;
     p.lead = null;
     if (p.hand) p.hand = p.hand.hand = null;
@@ -862,6 +507,12 @@ export class Crowd {
   /** Moves someone freely (a chase, a sidestep, a fight), sliding along walls rather than into buildings. */
   step(p: Ped, mx: number, mz: number) {
     const g = this.graph;
+    if (g.shallows.stops(p.x, p.z, mx, mz, p.y)) {
+      // Along the bank, if that way is any better.
+      if (!g.shallows.stops(p.x, p.z, mx, 0, p.y)) mz = 0;
+      else if (!g.shallows.stops(p.x, p.z, 0, mz, p.y)) mx = 0;
+      else return;
+    }
     // Already inside one (the map's footprints overlap a footway): let them walk out.
     if (!g.inBuilding(p.x + mx, p.z + mz) || g.inBuilding(p.x, p.z)) {
       p.x += mx;
@@ -871,7 +522,7 @@ export class Crowd {
   }
 
   /** Walks towards (tx, tz) at up to v m/s, slowing on arrival; returns how far is left. */
-  private walkTo(p: Ped, tx: number, tz: number, v: number, dt: number) {
+  walkTo(p: Ped, tx: number, tz: number, v: number, dt: number) {
     const dx = tx - p.x, dz = tz - p.z;
     const d = Math.hypot(dx, dz);
     if (d < 0.04) return d;
@@ -938,6 +589,7 @@ export class Crowd {
     this.honkX = x;
     this.honkZ = z;
     for (const p of this.peds) if (p.crossing && Math.abs(p.x - x) < 25 && Math.abs(p.z - z) < 25) p.hurry = true;
+    this.social.manners.horn(x, z);
   }
 
   /**
@@ -968,7 +620,7 @@ export class Crowd {
     } else if (kind === 'street') {
       let bd = 12 * 12;
       for (const q of this.peds) {
-        if (q === a || !this.canFight(q)) continue;
+        if (q === a || !this.brawls.canFight(q)) continue;
         const d2 = (q.x - a.x) ** 2 + (q.z - a.z) ** 2;
         if (d2 < bd) {
           bd = d2;
@@ -980,9 +632,9 @@ export class Crowd {
         z = (a.z + b.z) / 2;
       }
     }
-    const f = this.begin(kind, a, b, x, z);
+    const f = this.brawls.begin(kind, a, b, x, z);
     for (const p of made.slice(2)) {
-      this.enlist(p, f, 2);
+      this.brawls.enlist(p, f, 2);
       p.act = 2;
       p.ringA = Math.atan2(p.x - x, p.z - z);
       p.ringR = Math.max(2.2, Math.min(4, Math.hypot(p.x - x, p.z - z)));
@@ -990,7 +642,7 @@ export class Crowd {
   }
 
   /** A driver getting out at (x, z) (or a shopkeeper stepping out): an adult, mostly men, faded in. */
-  private spawnFighter(x: number, z: number, yaw: number, sex: 'man' | 'woman' = this.rnd() < 0.92 ? 'man' : 'woman') {
+  spawnFighter(x: number, z: number, yaw: number, sex: 'man' | 'woman' = this.rnd() < 0.92 ? 'man' : 'woman') {
     const slot = this.free.pop();
     if (slot === undefined) return null;
     const near = this.graph.nearest(x, z, 30);
@@ -1257,7 +909,7 @@ export class Crowd {
     this.car.fx = pfx;
     this.car.fz = pfz;
     this.honkAge += dt;
-    this.updateFights(dt, hours, weather);
+    this.brawls.updateFights(dt, hours, weather);
     this.social.update(dt, hours, weather);
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
@@ -1471,7 +1123,7 @@ export class Crowd {
     });
   }
   /** Round the level crossings: a fight's onlookers come from 30 m and would stand on the tracks. */
-  private noFights: { x: number; z: number; r: number }[] = [];
+  noFights: { x: number; z: number; r: number }[] = [];
 
   private onRails(e: Edge, s: number) {
     return this.rails.get(e.id)?.find((r) => s > r.s0 && s < r.s1);
@@ -1862,20 +1514,29 @@ export class Crowd {
     p.idle = 0;
     p.next = null;
     this.social.nearMiss(p);
-    if (this.rnd() < 0.3) this.events.bark('pedDodge', p.x, p.z);
+    const r = this.rnd();
+    if (r < 0.3) this.events.bark(c.speed > 19 && r < 0.12 ? 'fast' : 'pedDodge', p.x, p.z);
   }
 
   /** Off the footway: fleeing, in a fight, or going back to their car. */
   private freeMove(p: Ped, dt: number) {
+    const g = this.graph;
     p.want = NaN;
     if (p.flee > 0) {
       p.face = false;
       p.flee -= dt;
       const bad = injured(p), v = paceHurt(p.speed, bad);
+      const x = p.x, z = p.z;
       this.step(p, p.fleeX * v * dt, p.fleeZ * v * dt);
+      // Up against water: along it, the way they were half going.
+      if (p.x === x && p.z === z && g.shallows.stops(x, z, p.fleeX * 0.5, p.fleeZ * 0.5, p.y)) {
+        const k = p.slot & 1 ? 1 : -1, fx = p.fleeX;
+        p.fleeX = p.fleeZ * k;
+        p.fleeZ = -fx * k;
+      }
       if (p.flee <= 0) this.rejoin(p, bad ? this.gangNear?.(p.x, p.z) : null);
-    } else if (p.role === 1) this.fighter(p, dt);
-    else if (p.role === 2) this.watcher(p, dt);
+    } else if (p.role === 1) this.brawls.fighter(p, dt);
+    else if (p.role === 2) this.brawls.watcher(p, dt);
     else if (p.home) {
       p.face = false;
       const h = p.home;
@@ -1897,380 +1558,6 @@ export class Crowd {
       }
     }
     p.y += (p.yT - p.y) * Math.min(1, dt * 10);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Fights.
-
-  private canFight(p: Ped) {
-    return p.role === 0 && p.age === 'adult' && !p.stick && fitToFight(p.hurt) && p.down <= 0 && p.stagger <= 0 && p.chase <= 0 && p.flee <= 0 && !p.home && p.fadeDir === 0 && p.alpha >= 1 && !p.crossing && p.wait <= 0 && !p.removed && !this.noFights.some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r);
-  }
-
-  /**
-   * Two people who bumped into each other start on each other: somewhere the player can see
-   * (20–70 m off, in view, not behind a building), on the same stretch of footpath, and where
-   * there are people about to gather round. The search looks at SEEK_SLICE people a frame (a
-   * fight can wait a few frames; a hitch can't), keeping the busiest spot so far. If nobody is
-   * near the best one, a shopkeeper steps out of his shop to have a go.
-   */
-  private seekFight() {
-    const k = this.seek;
-    const n = this.peds.length;
-    if (!k.on) {
-      if (n < 6) return false;
-      k.on = true;
-      k.i = 0;
-      k.start = Math.floor(this.rnd() * n);
-      k.a = k.b = k.lone = null;
-      k.score = k.loneScore = -1;
-    }
-    const end = Math.min(Math.min(n, 200), k.i + SEEK_SLICE);
-    for (; k.i < end; k.i++) {
-      const a = this.peds[(k.start + k.i) % n];
-      if (!this.canFight(a) || (a.fem && this.rnd() > 0.12)) continue;
-      const d = Math.hypot(a.x - this.car.x, a.z - this.car.z);
-      if (d < 20 || d > 70 || !this.visible(a.x, a.y, a.z)) continue;
-      let b: Ped | null = null, bd = 14 * 14, around = 0;
-      for (const q of this.peds) {
-        if (q === a || q.removed) continue;
-        const dd = (q.x - a.x) ** 2 + (q.z - a.z) ** 2;
-        if (dd < 25 * 25 && q.role === 0) around++;
-        if (q.fem !== a.fem || !this.canFight(q)) continue;
-        if (dd < bd && dd > 0.3) {
-          bd = dd;
-          b = q;
-        }
-      }
-      if (b && lineBlocked(a.x, a.z, b.x, b.z, this.solidB, 1, 0.4, 0.4)) b = null;
-      if (b && around > k.score) {
-        k.a = a;
-        k.b = b;
-        k.score = around;
-      } else if (!b && around > k.loneScore) {
-        k.lone = a;
-        k.loneScore = around;
-      }
-      // Busy enough: no need to look further.
-      if (k.score >= 8) {
-        k.i = end;
-        break;
-      }
-    }
-    if (k.i < Math.min(n, 200)) return true;
-    k.on = false;
-    // Road rage broke out meanwhile: one fight at a time.
-    if (this.fights.length) return false;
-    // A pair (still free) where people are about; else a lone man and a shopkeeper; else nothing.
-    if (k.a && k.b && this.canFight(k.a) && this.canFight(k.b) && k.score >= k.loneScore - 4) {
-      this.begin('street', k.a, k.b, (k.a.x + k.b.x) / 2, (k.a.z + k.b.z) / 2);
-      this.director.started();
-      return true;
-    }
-    const a = k.lone;
-    if (!a || !this.canFight(a)) return false;
-    // From the building side of the footway, a few steps ahead of them.
-    const e = a.edge;
-    const s = Math.max(0, Math.min(e.len, a.s + a.dir * (3 + this.rnd() * 2)));
-    const side = a.lat >= 0 ? 1 : -1;
-    const lat = side * Math.max(0, this.graph.walkway(e, s, side) - 0.4);
-    const t = this.graph.sample(e, s, this.tmp2);
-    const x = t.x + t.dz * lat, z = t.z - t.dx * lat;
-    if (this.graph.inBuilding(x, z)) return false;
-    const b = this.spawnFighter(x, z, Math.atan2(a.x - x, a.z - z), a.fem ? 'woman' : 'man');
-    if (!b) return false;
-    this.begin('street', a, b, (a.x + x) / 2, (a.z + z) / 2);
-    this.director.started();
-    return true;
-  }
-
-  private begin(kind: Fight['kind'], a: Ped, b: Ped | null, x: number, z: number) {
-    const rage = kind === 'roadrage';
-    const f: Fight = {
-      id: ++this.fightId, kind, x, z, a, b, watchers: [], t: D0, stage: 0,
-      // Road rage is quicker: the traffic holds the cars about 22 s, and the drivers must be back in by then.
-      faceoff: rage ? 1.5 + this.rnd() * 1.5 : 2.5 + this.rnd() * 2.5, dur: rage ? 6 + this.rnd() * 3 : 9 + this.rnd() * 6,
-      beat: 0.5, bark: 0.3, recruit: 0.4, orbit: this.rnd() < 0.5 ? 1 : -1, turn: D0,
-    };
-    this.enlist(a, f, 1);
-    if (b) this.enlist(b, f, 1);
-    this.fights.push(f);
-    return f;
-  }
-
-  private enlist(p: Ped, f: Fight, role: 1 | 2) {
-    if (p.scene) this.social.drop(p);
-    this.leave(p);
-    p.role = role;
-    p.fight = f;
-    p.seenFight = f.id;
-    p.idle = p.wait = p.dodge = p.react = p.atk = p.struck = p.duck = 0;
-    p.crossing = false;
-    p.next = null;
-    p.avoid = p.avoidT = 0;
-    p.yT = p.y;
-    if (role === 2) f.watchers.push(p);
-  }
-
-  /** Anyone close enough to see it (and not too busy) comes over to watch. */
-  private recruit(f: Fight) {
-    // A few at a time (each needs a line of sight): the ring fills over a few seconds, as it does.
-    let asked = 0;
-    for (const p of this.peds) {
-      if (f.watchers.length >= 9 || asked >= RECRUIT_ASK) return;
-      if (p.seenFight === f.id || p.role !== 0 || !fitToFight(p.hurt) || p.down > 0 || p.stagger > 0 || p.chase > 0 || p.flee > 0 || p.home || p.fadeDir < 0 || p.crossing || p.removed) continue;
-      const dx = p.x - f.x, dz = p.z - f.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 > 30 * 30 || d2 < 1) continue;
-      p.seenFight = f.id;
-      if (this.rnd() > (p.age === 'child' ? 0.75 : p.age === 'old' ? 0.35 : 0.6)) continue;
-      asked++;
-      if (lineBlocked(p.x, p.z, f.x, f.z, this.solidB, 2, 1, 1)) continue;
-      this.enlist(p, f, 2);
-      this.placeWatcher(f, p);
-      const r = this.rnd();
-      p.act = p.age === 'old' ? (r < 0.5 ? 3 : 0) : p.age === 'child' ? (r < 0.5 ? 2 : 0) : p.fem ? (r < 0.45 ? 1 : r < 0.7 ? 3 : 0) : r < 0.3 ? 1 : r < 0.6 ? 2 : r < 0.8 ? 3 : 0;
-    }
-  }
-
-  /** A spot in the ring, on the side they came from, clear of walls and other onlookers. */
-  private placeWatcher(f: Fight, p: Ped) {
-    const base = Math.atan2(p.x - f.x, p.z - f.z);
-    for (let tries = 0; tries < 2; tries++) {
-      const r = (p.age === 'child' ? 2.5 : 3.0) + this.rnd() * 1.5 + tries;
-      for (const off of [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.8]) {
-        const a = base + off;
-        const x = f.x + Math.sin(a) * r, z = f.z + Math.cos(a) * r;
-        if (this.graph.inBuilding(x, z) || lineBlocked(f.x, f.z, x, z, this.solidB, 1, 0.5, 0.2)) continue;
-        let clash = false;
-        for (const w of f.watchers) {
-          if (w === p) continue;
-          if ((f.x + Math.sin(w.ringA) * w.ringR - x) ** 2 + (f.z + Math.cos(w.ringA) * w.ringR - z) ** 2 < 0.8) {
-            clash = true;
-            break;
-          }
-        }
-        if (clash) continue;
-        p.ringA = a;
-        p.ringR = r;
-        return;
-      }
-    }
-    // Nowhere better: watch from where they are.
-    p.ringA = base;
-    p.ringR = Math.hypot(p.x - f.x, p.z - f.z);
-  }
-
-  private updateFights(dt: number, hours: number, weather: string) {
-    // A street fight due: look for a spot over the next few frames (seekFight carries on while it returns true).
-    if ((this.seek.on || this.director.tick(dt, { hours, rain: weather === 'rain', active: this.fights.length })) && !this.seekFight()) this.director.none();
-    const car = { x: this.car.x, z: this.car.z, vx: this.player.vx, vz: this.player.vz };
-    for (let i = this.fights.length - 1; i >= 0; i--) {
-      const f = this.fights[i];
-      f.t += dt;
-      // Hit by the car, gone, or the player drives at them or leans on the horn: everyone scatters.
-      const out = (q: Ped | null) => q !== null && (q.removed || q.down > 0 || q.stagger > 0 || q.fight !== f);
-      if (out(f.a) || out(f.b) || threatens(f.x, f.z, car, this.honkAge, this.honkX, this.honkZ) || f.t > 60) {
-        this.endFight(f, true);
-        continue;
-      }
-      const a = f.a, b = f.b;
-      if (f.stage === 0) {
-        if (!b || Math.hypot(a.x - b.x, a.z - b.z) < 1.25 || f.t > 6) {
-          f.stage = 1;
-          f.t = 0;
-          f.beat = 0.6;
-        }
-      } else if (f.stage === 1 && f.t > f.faceoff) {
-        f.stage = 2;
-        f.beat = 0.2;
-      } else if (f.stage === 2 && f.t > f.dur) {
-        // A last big shove sends one of them staggering back, and the crowd pulls them apart.
-        f.stage = 3;
-        f.t = 0;
-        if (b) {
-          const att = this.rnd() < 0.5 ? a : b;
-          this.attack(att, 'shove');
-          att.atkKind = 4;
-        }
-        this.pullApart(f);
-      } else if (f.stage === 3 && f.t > 3.2) {
-        this.endFight(f, false);
-        continue;
-      }
-      // Shoves and punches, mostly taking turns.
-      if (f.stage === 1 || f.stage === 2) {
-        f.beat -= dt;
-        if (f.beat <= 0) {
-          const nb = nextBeat(f.stage, this.rnd);
-          const att = !b ? a : this.rnd() < 0.7 ? (f.turn ? b : a) : f.turn ? a : b;
-          f.turn = att === a ? 1 : 0;
-          if (att.struck <= 0 && att.atk <= 0) this.attack(att, b ? nb.kind : 'point', nb.len, nb.at);
-          f.beat = nb.gap;
-        }
-      }
-      // Shouting: the fighters (in their own words), and the crowd egging on or calling for calm.
-      f.bark -= dt;
-      if (f.bark <= 0 && f.stage > 0) {
-        f.bark = 2.2 + this.rnd() * 1.8;
-        const crowd = f.watchers.length > 0 && (f.stage === 3 ? this.rnd() < 0.7 : this.rnd() < 0.3);
-        if (crowd) {
-          const w = f.watchers[Math.floor(this.rnd() * f.watchers.length)];
-          this.events.bark('fightCrowd', w.x, w.z);
-        } else {
-          const s = !b || this.rnd() < 0.5 ? a : b;
-          // A voice to match: a man, a woman shouting at a woman, or a woman at a man (or at the player).
-          const foe = s === a ? b : a;
-          this.events.bark('fightShout', s.x, s.z, s.fem ? (foe && foe.fem ? 'brawlerF' : 'brawlerFM') : 'brawler');
-        }
-      }
-      if (f.stage < 3 && (f.recruit -= dt) <= 0) {
-        f.recruit = 0.5;
-        this.recruit(f);
-      }
-    }
-  }
-
-  /** Starts a move: how long it takes and when in it the blow lands. */
-  private attack(p: Ped, kind: BlowKind, len = 0.5, at = 0.45) {
-    p.atk = p.atkLen = len;
-    p.atkAt = at;
-    p.atkHit = false;
-    p.atkKind = BLOW[kind];
-    p.atkSide = -p.atkSide;
-  }
-
-  /** Two onlookers (not the ones filming) step in and hold the fighters back. */
-  private pullApart(f: Fight) {
-    let n = 0;
-    for (const w of f.watchers) {
-      if (n >= (f.b ? 2 : 1)) break;
-      if (w.age !== 'adult' || w.act === 1) continue;
-      w.act = 4;
-      w.pull = n++;
-    }
-  }
-
-  /** A blow lands (or misses): the one hit reels back from it. */
-  private blow(a: Ped, d: Ped) {
-    const dx = d.x - a.x, dz = d.z - a.z, l = Math.hypot(dx, dz) || 1;
-    const kind = a.atkKind;
-    if (kind === BLOW.point) return;
-    // A wild swing, or out of reach: they lean back from it.
-    if (kind === BLOW.swing || l > 1.7) {
-      d.duck = 0.45;
-      return;
-    }
-    const big = kind === 4;
-    const v = big ? 3.4 : kind === BLOW.shove ? 2.4 : 1.4;
-    d.vx = (dx / l) * v;
-    d.vz = (dz / l) * v;
-    d.struck = big ? 0.95 : kind === BLOW.shove ? 0.6 : 0.45;
-    d.atk = 0;
-    this.events.thud?.(kind === BLOW.punch ? 3 : 2.2, d.x, d.z);
-  }
-
-  /** A fighter: squares up to the other one (circling slowly), shoves, punches, reels back. */
-  private fighter(p: Ped, dt: number) {
-    const f = p.fight!;
-    const o = p === f.a ? f.b : f.a;
-    p.face = true;
-    if (p.struck > 0) {
-      p.struck -= dt;
-      this.step(p, p.vx * dt, p.vz * dt);
-      const k = Math.max(0, 1 - dt * 4);
-      p.vx *= k;
-      p.vz *= k;
-    }
-    let lx: number, lz: number;
-    if (o) {
-      lx = o.x;
-      lz = o.z;
-      const gap = f.stage === 0 ? 0.95 : f.stage === 3 ? 3.2 : f.stage === 1 ? 1.0 : 0.9;
-      // The middle of the pair, held near the fight's spot so they don't drift off down the road.
-      let mx = (p.x + o.x) / 2, mz = (p.z + o.z) / 2;
-      mx += (f.x - mx) * 0.15;
-      mz += (f.z - mz) * 0.15;
-      let ang = Math.atan2(p.x - mx, p.z - mz);
-      if (f.stage === 1 || f.stage === 2) ang += f.orbit * 0.35 * dt;
-      if (p.struck <= 0) this.walkTo(p, mx + (Math.sin(ang) * gap) / 2, mz + (Math.cos(ang) * gap) / 2, f.stage === 0 ? Math.max(1.2, p.walk) : 1.4, dt);
-    } else {
-      // On their own (the other driver stayed in the car): at the player's car, from a step away.
-      lx = this.car.x;
-      lz = this.car.z;
-      const dx = lx - p.x, dz = lz - p.z, d = Math.hypot(dx, dz) || 1;
-      if (p.struck <= 0 && d > 3.2 && d < 25 && this.car.speed < 2) this.walkTo(p, lx - (dx / d) * 3, lz - (dz / d) * 3, 1.3, dt);
-    }
-    p.want = Math.atan2(lx - p.x, lz - p.z);
-    if (p.atk > 0) {
-      p.atk -= dt;
-      if (!p.atkHit && 1 - p.atk / p.atkLen >= p.atkAt) {
-        p.atkHit = true;
-        if (o) this.blow(p, o);
-      }
-      if (p.atk < 0) p.atk = 0;
-    }
-    if (p.duck > 0) p.duck -= dt;
-  }
-
-  /** An onlooker: to their spot in the ring, then watch (or film, or shout); pullers hold a fighter back. */
-  private watcher(p: Ped, dt: number) {
-    const f = p.fight!;
-    let tx = f.x + Math.sin(p.ringA) * p.ringR, tz = f.z + Math.cos(p.ringA) * p.ringR;
-    let lx = f.b ? (f.a.x + f.b.x) / 2 : f.a.x, lz = f.b ? (f.a.z + f.b.z) / 2 : f.a.z;
-    if (p.act === 4 && f.stage === 3) {
-      const mine = p.pull === 0 || !f.b ? f.a : f.b;
-      const other = mine === f.a ? f.b : f.a;
-      if (other) {
-        const dx = other.x - mine.x, dz = other.z - mine.z, l = Math.hypot(dx, dz) || 1;
-        tx = mine.x + (dx / l) * 0.55;
-        tz = mine.z + (dz / l) * 0.55;
-      }
-      lx = mine.x;
-      lz = mine.z;
-    }
-    const d = this.walkTo(p, tx, tz, p.act === 4 ? 2.2 : p.age === 'child' ? 1.9 : p.walk * 1.15, dt);
-    p.face = d < 0.45;
-    if (p.face) p.want = Math.atan2(lx - p.x, lz - p.z);
-  }
-
-  /** It's over: everyone scatters (the player drove at them), or walks off; drivers go back to their cars. */
-  private endFight(f: Fight, scatter: boolean) {
-    const i = this.fights.indexOf(f);
-    if (i >= 0) this.fights.splice(i, 1);
-    if (f.kind === 'street') this.director.ended();
-    // No street fight straight after a road rage either.
-    else this.director.wait = Math.max(this.director.wait, 40);
-    const c = this.car;
-    if (scatter && f.stage > 0) {
-      const s = f.watchers.length ? f.watchers[Math.floor(this.rnd() * f.watchers.length)] : f.a;
-      if (!s.removed) this.events.bark('fightScatter', s.x, s.z);
-    }
-    for (const p of [f.a, f.b, ...f.watchers]) {
-      if (!p || p.fight !== f) continue;
-      p.role = 0;
-      p.fight = null;
-      p.face = false;
-      p.atk = p.struck = p.duck = 0;
-      p.act = 0;
-      if (p.removed || p.down > 0 || p.stagger > 0) continue;
-      if (p.home) {
-        p.homeRun = scatter;
-        continue;
-      }
-      if (scatter) {
-        // Away from the car, fanning out.
-        const a = Math.atan2(p.x - c.x, p.z - c.z) + (this.rnd() - 0.5) * 1.4;
-        p.fleeX = Math.sin(a);
-        p.fleeZ = Math.cos(a);
-        p.flee = 1.6 + this.rnd() * 2;
-        p.speed = p.age === 'old' ? 2 : p.age === 'child' ? 4 : 3.4 + this.rnd() * 1.4;
-      } else {
-        // Walk on: the fighters in opposite directions, the crowd after a moment.
-        const o = p === f.a ? f.b : p === f.b ? f.a : null;
-        this.rejoin(p, o);
-        if (!o) p.idle = this.rnd() * 2.5;
-      }
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2585,8 +1872,11 @@ export class Crowd {
         p.hipY = rest;
         const impact = -p.vy;
         if (impact > 2) {
-          this.events.thud?.(impact, p.x, p.z);
-          this.puff(p.x, p.gy + 0.05, p.z, impact > 4 ? 4 : 2, 0.4);
+          if (this.graph.shallows.depth(p.x, p.z, p.gy) > 0.15) this.graph.shallows.onSplash?.(p.x, p.z, 0.16);
+          else {
+            this.events.thud?.(impact, p.x, p.z);
+            this.puff(p.x, p.gy + 0.05, p.z, impact > 4 ? 4 : 2, 0.4);
+          }
         }
         // A heavy landing bounces a little, scrubs speed and most of the spin.
         p.vy = impact > 3 ? impact * 0.22 : 0;
@@ -3178,7 +2468,7 @@ export class Crowd {
         p.hunch += (want - p.hunch) * dt * 5;
       }
       if (down) {
-        this.v.set(p.x, p.hipY + (bad ? p.bob : 0), p.z);
+        this.v.set(p.x, p.hipY + (bad ? p.bob : 0) - this.graph.shallows.person(p.x, p.z, p.y, Math.abs(this.v2.set(0, 1, 0).applyQuaternion(p.ori).y), p.size), p.z);
         this.m4.compose(this.v, p.ori, this.scl).multiply(this.toHip);
       } else {
         const moving = p.gs > 0.3;
@@ -3199,7 +2489,7 @@ export class Crowd {
         if (lean) this.q.multiply(this.q2.setFromAxisAngle(this.ax, lean));
         if (p.hurt > 0 && moving) this.q.multiply(this.q2.setFromAxisAngle(this.fwd, (bad ? 0.12 : 0.08) * Math.sin(p.phase)));
         const bob = moving || p.stagger > 0 ? p.bob : 0.004 * Math.sin(this.time * 1.6 + p.slot);
-        this.v.set(p.x - Math.sin(yaw) * p.back, p.y + bob - p.sink, p.z - Math.cos(yaw) * p.back);
+        this.v.set(p.x - Math.sin(yaw) * p.back, p.y + bob - p.sink - this.graph.shallows.person(p.x, p.z, p.y, 1, p.size), p.z - Math.cos(yaw) * p.back);
         this.m4.compose(this.v, this.q, this.scl);
       }
       // What they carry: a phone while filming the fight, a stick unless they've been knocked down.

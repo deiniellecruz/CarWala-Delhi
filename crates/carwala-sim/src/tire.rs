@@ -15,9 +15,14 @@ pub enum Surface {
     Dirt = 2,
     BrokenRoad = 3,
     Kerb = 4,
+    /// Circuit only.
+    Grass = 5,
+    Gravel = 6,
+    /// A wall of old tyres: takes the worst out of a crash.
+    Tyres = 7,
 }
 
-pub const SURFACE_COUNT: usize = 5;
+pub const SURFACE_COUNT: usize = 8;
 
 impl Surface {
     pub fn from_u128(v: u128) -> Self {
@@ -26,6 +31,9 @@ impl Surface {
             2 => Self::Dirt,
             3 => Self::BrokenRoad,
             4 => Self::Kerb,
+            5 => Self::Grass,
+            6 => Self::Gravel,
+            7 => Self::Tyres,
             _ => Self::Asphalt,
         }
     }
@@ -37,6 +45,9 @@ impl Surface {
             Self::Dirt => 4.0,
             Self::BrokenRoad => 2.5,
             Self::Kerb => 1.3,
+            Self::Grass => 5.0,
+            // A trap: about half a g.
+            Self::Gravel => 38.0,
             _ => 1.0,
         }
     }
@@ -94,7 +105,7 @@ pub struct TireSpec {
 
 impl TireSpec {
     pub fn for_compound(c: Compound) -> Self {
-        //                         asphalt wet   dirt  broken kerb
+        //                         asphalt wet   dirt  broken kerb  grass gravel
         match c {
             // Balanced road tire.
             Compound::Street => Self {
@@ -103,7 +114,7 @@ impl TireSpec {
                 peak_slip_angle: 0.15,
                 slide_grip: 0.80,
                 falloff: 1.4,
-                surface_grip: [1.0, 0.72, 0.58, 0.85, 0.92],
+                surface_grip: [1.0, 0.72, 0.58, 0.85, 0.92, 0.58, 0.58, 0.9],
             },
             // Sticky and sharp: lots of grip, punishing once it lets go.
             Compound::Racing => Self {
@@ -112,7 +123,7 @@ impl TireSpec {
                 peak_slip_angle: 0.12,
                 slide_grip: 0.68,
                 falloff: 0.9,
-                surface_grip: [1.0, 0.60, 0.45, 0.78, 0.95],
+                surface_grip: [1.0, 0.60, 0.45, 0.78, 0.95, 0.45, 0.45, 0.9],
             },
             // Hard, progressive: less peak grip, holds a slide almost flat.
             Compound::Drift => Self {
@@ -121,7 +132,7 @@ impl TireSpec {
                 peak_slip_angle: 0.21,
                 slide_grip: 0.93,
                 falloff: 2.5,
-                surface_grip: [1.0, 0.70, 0.55, 0.85, 0.92],
+                surface_grip: [1.0, 0.70, 0.55, 0.85, 0.92, 0.55, 0.55, 0.9],
             },
             // Gravel tread: gives up some tarmac grip, much better on dirt.
             Compound::Rally => Self {
@@ -130,7 +141,7 @@ impl TireSpec {
                 peak_slip_angle: 0.19,
                 slide_grip: 0.86,
                 falloff: 2.0,
-                surface_grip: [1.0, 0.78, 0.90, 0.95, 0.92],
+                surface_grip: [1.0, 0.78, 0.90, 0.95, 0.92, 0.90, 0.90, 0.9],
             },
             // Knobbly: weakest on tarmac, best on rough ground.
             Compound::Offroad => Self {
@@ -139,7 +150,7 @@ impl TireSpec {
                 peak_slip_angle: 0.22,
                 slide_grip: 0.88,
                 falloff: 2.2,
-                surface_grip: [1.0, 0.75, 1.0, 1.05, 0.9],
+                surface_grip: [1.0, 0.75, 1.0, 1.05, 0.9, 1.0, 1.0, 0.9],
             },
         }
     }

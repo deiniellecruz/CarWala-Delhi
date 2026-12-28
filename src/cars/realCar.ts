@@ -115,6 +115,7 @@ export function buildReal(def: CarDef, look: CarLook, mounts: [number, number, n
     m.receiveShadow = true;
     // Lamp insides, then lenses, then windows: clear layers draw from the inside out.
     m.renderOrder = key.startsWith('lens') ? 1 : 0;
+    m.name = key;
     body.add(m);
     dentable.push(m);
   }

@@ -15,14 +15,16 @@
  */
 import type { Edge } from '../world/delhi/RoadGraph';
 import { areaAt } from '../world/zones';
-import type { Crowd, CrowdVehicle, Ped } from './Crowd';
+import type { Crowd } from './Crowd';
+import type { CrowdVehicle, Ped } from './crowdTypes';
 import { G } from './gestures';
+import { Manners } from './manners';
 
 /** What sort of person: in a hurry, a talker, never off the phone. (Old, young, with a child: see Ped.) */
 export const TRAIT = { hurry: 1, chatty: 2, phone: 4 } as const;
 
 export type Place = 'bazaar' | 'street' | 'monument' | 'stop' | 'park' | 'airport';
-export type KindName = 'chat' | 'meet' | 'bargain' | 'bus' | 'photo' | 'selfie' | 'sit' | 'hail' | 'stall' | 'cart' | 'police' | 'gather' | 'help';
+export type KindName = 'chat' | 'meet' | 'bargain' | 'bus' | 'photo' | 'selfie' | 'sit' | 'hail' | 'stall' | 'cart' | 'police' | 'gather' | 'admire' | 'ask' | 'help';
 
 interface Kind {
   /** How many: from, to. */
@@ -45,11 +47,13 @@ const KINDS: Record<KindName, Kind> = {
   selfie: { n: [1, 2], along: 0.4, across: 0.4, where: { monument: 2, park: 0.6, bazaar: 0.25, airport: 0.7, street: 0.1 }, hours: [8, 23, 0.2] },
   sit: { n: [1, 2], along: 0.7, across: 0.3, where: { bazaar: 0.8, street: 1.1, park: 1.6, monument: 0.8, stop: 0.6 }, hours: [15, 23.5, 0.45] },
   hail: { n: [1, 1], along: 0.4, across: 0.3, where: { street: 1.3, stop: 2, airport: 1.5, monument: 0.8, bazaar: 0.3 }, hours: [6, 23.5, 0.4] },
+  ask: { n: [2, 2], along: 0.8, across: 0.3, where: { street: 0.5, bazaar: 0.6, monument: 1, stop: 1.2, park: 0.3, airport: 1.2 }, hours: [7, 22.5, 0.25] },
   // At a fixed place, or because something happened: never picked by the weights.
   stall: { n: [1, 6], along: 1.6, across: 1.6, where: {}, hours: [5.5, 23.5, 0] },
   cart: { n: [0, 4], along: 1, across: 0.8, where: {}, hours: [10, 23, 0] },
   police: { n: [1, 1], along: 0.6, across: 0.6, where: {}, hours: [7.5, 22, 0] },
   gather: { n: [2, 7], along: 0, across: 0, where: {}, hours: [0, 24, 1] },
+  admire: { n: [2, 7], along: 0, across: 0, where: {}, hours: [0, 24, 1] },
   help: { n: [1, 2], along: 0, across: 0, where: {}, hours: [0, 24, 1] },
 };
 const PICKED = (Object.keys(KINDS) as KindName[]).filter((k) => Object.keys(KINDS[k].where).length);
@@ -120,6 +124,8 @@ export class Social {
   fixtures: (() => readonly Fixture[]) | null = null;
   /** For the checks: scenes begun and seen through, by kind, and those broken off. */
   readonly count = { begun: {} as Record<string, number>, done: {} as Record<string, number>, broken: 0 };
+  /** What they make of the player. */
+  readonly manners: Manners;
   private crowd: Crowd;
   private ids = 0;
   private t = -0;
@@ -142,6 +148,7 @@ export class Social {
 
   constructor(crowd: Crowd) {
     this.crowd = crowd;
+    this.manners = new Manners(crowd, this);
   }
 
   private rnd(a = 0, b = 1) {
@@ -323,6 +330,7 @@ export class Social {
     const n = sc.cast.length, out = Math.atan2(sc.vx, sc.vz);
     switch (sc.kind) {
       case 'chat':
+      case 'ask':
       case 'meet': {
         const m = Math.max(n, 2), r = m === 2 ? 0.46 : m === 3 ? 0.6 : 0.74, two = m === 2;
         // Two stand along the footway; three or four in a ring (a corner of it left for the wall).
@@ -398,7 +406,7 @@ export class Social {
       for (const q of this.crowd.peds) {
         if (q === lead || q.edge !== lead.edge || !(lead.edge.pedestrian || q.lat * lead.lat > 0) || q.met > 0 || !this.free(q) || !suits(kind, q, lead)) continue;
         const dd = Math.abs(q.s - lead.s) + Math.abs(q.lat - lead.lat);
-        if (dd > (kind === 'meet' ? 11 : 9)) continue;
+        if (dd > (kind === 'meet' || kind === 'ask' ? 11 : 9)) continue;
         // Kept in order, nearest first.
         let i = Math.min(n, near.length - 1);
         if (n === near.length && near[i].d < dd) continue;
@@ -555,7 +563,7 @@ export class Social {
     const sc = p.scene;
     if (!sc) return;
     // (At a stall or a gathering one more or less makes no difference.)
-    if (sc.cast.length > 2 && (sc.kind === 'stall' || sc.kind === 'cart' || sc.kind === 'gather' || sc.kind === 'bus') && p.fadeDir < 0) {
+    if (sc.cast.length > 2 && (sc.kind === 'stall' || sc.kind === 'cart' || sc.kind === 'gather' || sc.kind === 'admire' || sc.kind === 'bus') && p.fadeDir < 0) {
       sc.cast.splice(sc.cast.indexOf(p), 1);
       this.release(p, false);
       return;
@@ -613,6 +621,7 @@ export class Social {
     const c = this.crowd, P = c.player;
     this.hours = hours;
     this.wet = weather === 'rain';
+    this.manners.update(dt, this.wet);
     this.t += dt;
     this.hush -= dt;
     this.quiet -= dt;
@@ -751,7 +760,7 @@ export class Social {
   }
 
   /** Stops and turns to the car for a while. */
-  private stop(p: Ped, g: number, len: number) {
+  stop(p: Ped, g: number, len: number) {
     this.do(p, g, len);
     p.idle = Math.max(p.idle, len);
     p.gaze = 3;
@@ -762,6 +771,7 @@ export class Social {
     p.shock = 3.4;
     if (p.age === 'child') return;
     p.angry = 1;
+    this.manners.witness(p);
   }
 
   // ---- A crowd round an accident, and helping someone up --------------------------------------------------------
@@ -791,14 +801,28 @@ export class Social {
     h.len = 26;
   }
 
+  /** A car worth seeing stands at (x, z): those near come and look at it, take pictures, talk it over. False: no footway by it. */
+  admire(x: number, z: number) {
+    if (this.scenes.some((sc) => sc.kind === 'admire' || (sc.kind === 'gather' && (sc.px - x) ** 2 + (sc.pz - z) ** 2 < 900))) return false;
+    const c = this.crowd, near = c.graph.nearest(x, z, 20, c.walks);
+    if (!near || c.nearRails(near.edge, near.s, 30)) return false;
+    const sc = this.make('admire', near.edge, near.s, -near.lat);
+    sc.px = sc.x = x;
+    sc.pz = sc.z = z;
+    sc.along = sc.across = 0;
+    sc.len = this.rnd(35, 60);
+    return true;
+  }
+
   /** A place in the half circle for someone who comes to look: on the footway, not nearer than 3.5 m, clear of the rest. */
   private ring(sc: Scene, p: Ped) {
     const e = p.edge, side = p.lat >= 0 ? 1 : -1, c = this.crowd;
     if (!this.band(e, p.s, side)) return false;
-    const { in: lo, out: hi } = this.at, t = c.spotAt;
+    // (For a car worth it they come from further along, and look from across a wide road too.)
+    const { in: lo, out: hi } = this.at, t = c.spotAt, glad = sc.kind === 'admire', reach = glad ? 30 : 14, far = glad ? 21 : 13;
     // As near to it as this footway gets, spread out along it to both sides.
     let s0 = p.s, bd = Infinity;
-    for (let o = -14; o <= 14; o += 2) {
+    for (let o = -reach; o <= reach; o += 2) {
       const s = p.s + o;
       if (s < 2 || s > e.len - 2) continue;
       c.graph.sample(e, s, t);
@@ -813,7 +837,7 @@ export class Social {
       if (s < 2 || s > e.len - 2 || !this.band(e, s, side)) continue;
       c.graph.sample(e, s, t);
       const lat = side * Math.min(this.at.out, lo + this.rnd(0, Math.min(1, hi - lo))), x = t.x + t.dz * lat, z = t.z - t.dx * lat, d2 = (x - sc.px) ** 2 + (z - sc.pz) ** 2;
-      if (d2 < 3.5 * 3.5 || d2 > 13 * 13 || c.solid(x, z, 0.3) || c.graph.inBuilding(x, z)) continue;
+      if (d2 < 3.5 * 3.5 || d2 > far * far || c.solid(x, z, 0.3) || c.graph.inBuilding(x, z)) continue;
       if (sc.cast.some((q) => q !== p && (q.goX - x) ** 2 + (q.goZ - z) ** 2 < 0.65)) continue;
       this.send(p, x, z, Math.atan2(sc.px - x, sc.pz - z));
       p.goY = t.y + 0.03 + this.kerb(e, lat);
@@ -846,9 +870,9 @@ export class Social {
       p.stepT += dt;
       // (Can't get there, for a wall or a crowd.)
       if (p.set) p.late = 0;
-      else if ((p.late += dt) > 14) return this.drop(p);
+      else if ((p.late += dt) > (sc.kind === 'admire' ? 32 : 14)) return this.drop(p);
     }
-    if (sc.kind !== 'gather' && sc.kind !== 'help' && !sc.spot && !sc.veh && !sc.edge.pedestrian && this.letBy(sc)) return;
+    if (sc.kind !== 'gather' && sc.kind !== 'admire' && sc.kind !== 'help' && !sc.spot && !sc.veh && !sc.edge.pedestrian && this.letBy(sc)) return;
     switch (sc.kind) {
       case 'chat':
       case 'meet':
@@ -871,7 +895,10 @@ export class Social {
       case 'police':
         return this.police(sc);
       case 'gather':
+      case 'admire':
         return this.gather(sc);
+      case 'ask':
+        return this.ask(sc);
       case 'help':
         return this.help(sc);
     }
@@ -1051,7 +1078,7 @@ export class Social {
     switch (sc.stage) {
       case 1:
         this.face(b, v);
-        this.say('bargain', v);
+        this.say('sell', v);
         return on(2, this.rnd(2.5, 4), G.tell2, G.folded);
       case 2:
         return on(3, this.rnd(1.8, 2.6), G.hips, G.no);
@@ -1064,7 +1091,7 @@ export class Social {
         // Two steps away with his back turned.
         this.send(b, b.goX + sc.ux * 1.1 * (sc.id & 1 ? 1 : -1), b.goZ + sc.uz * 1.1 * (sc.id & 1 ? 1 : -1), Math.atan2(sc.ux * (sc.id & 1 ? 1 : -1), sc.uz * (sc.id & 1 ? 1 : -1)));
         this.face(b, null);
-        this.say('bargain', v);
+        this.say('sell', v);
         return on(6, 2.4, G.wave, 0);
       case 6:
         this.stand(sc, 1, b);
@@ -1078,6 +1105,60 @@ export class Social {
       case 8:
         v.partner = b.partner = null;
         return on(9, 1.5, G.namaste, G.nod);
+      default:
+        this.end(sc, true);
+    }
+  }
+
+  /** A stranger asks the way: excuse me; where to? down there and left; there? yes; thanks. */
+  private ask(sc: Scene) {
+    const [a, b] = sc.cast, way = sc.id & 1 ? 1 : -1;
+    const down = (p: Ped) => this.lookTo(p, sc.x + sc.ux * way * 30 + sc.vx * 6, sc.y + 1.6, sc.z + sc.uz * way * 30 + sc.vz * 6);
+    if (sc.stage === 0) {
+      if (a.gaze !== 2) {
+        this.face(a, b);
+        this.face(b, a);
+        this.do(a, a.age === 'old' ? G.namaste : G.wave, 1.3);
+      }
+      if (this.there(sc)) {
+        this.do(a, G.tell2);
+        this.do(b, 0);
+        this.say('ask', a);
+        this.to(sc, 1, this.rnd(2, 3.2));
+      } else if (sc.t > 9) this.end(sc, false);
+      return;
+    }
+    if (sc.t < sc.len) return;
+    switch (sc.stage) {
+      case 1:
+        // One in six hasn't a clue either.
+        if (sc.id % 6 === 0) {
+          this.do(b, G.no);
+          this.to(sc, 5, 1.8);
+          return;
+        }
+        down(a);
+        down(b);
+        this.do(b, G.point);
+        this.do(a, 0);
+        return this.to(sc, 2, this.rnd(2, 3));
+      case 2:
+        this.face(b, a);
+        this.do(b, G.tell);
+        this.do(a, G.nod);
+        return this.to(sc, 3, this.rnd(1.6, 3));
+      case 3:
+        down(a);
+        this.do(a, G.point);
+        this.do(b, G.nod);
+        return this.to(sc, 4, 1.7);
+      case 4:
+      case 5:
+        this.face(a, b);
+        this.face(b, a);
+        this.do(a, G.namaste);
+        this.do(b, sc.stage === 5 ? G.namaste : G.wobble);
+        return this.to(sc, 6, 1.5);
       default:
         this.end(sc, true);
     }
@@ -1434,15 +1515,17 @@ export class Social {
   }
 
   private gather(sc: Scene) {
-    const c = this.crowd, l = sc.cast;
+    // (Round a car they like the look of, or an accident: the same half circle in another mood.)
+    const c = this.crowd, l = sc.cast, glad = sc.kind === 'admire';
+    if (glad && (c.car.speed > 1.5 || (c.car.x - sc.px) ** 2 + (c.car.z - sc.pz) ** 2 > 16)) return this.end(sc, true);
     if (sc.stage === 0 && l.length < 7) {
       // Two more each time, the nearest ask first; not everyone stops.
       let n = 0;
       for (const p of c.peds) {
         if (n >= 2 || l.length >= 7) break;
-        if (p.saw === sc.id || !this.free(p)) continue;
+        if (p.saw === sc.id || !this.free(p, glad) || (glad && p.lead)) continue;
         const d2 = (p.x - sc.px) ** 2 + (p.z - sc.pz) ** 2;
-        if (d2 > 24 * 24 || d2 < 4) continue;
+        if (d2 > (glad ? 34 * 34 : 24 * 24) || d2 < 4) continue;
         p.saw = sc.id;
         if (this.rnd() < (p.trait & TRAIT.hurry ? 0.7 : 0.35)) continue;
         this.join(sc, p);
@@ -1452,11 +1535,27 @@ export class Social {
           continue;
         }
         n++;
+        // Those with him come along (a few steps behind).
+        if (p.leads) {
+          p.leads = 0;
+          for (const q of c.peds) {
+            if (q.lead !== p) continue;
+            q.lead = null;
+            q.saw = sc.id;
+            if (!this.free(q)) continue;
+            this.join(sc, q);
+            if (this.ring(sc, q)) this.lookTo(q, sc.px, 0.9 + sc.y, sc.pz);
+            else {
+              l.pop();
+              q.scene = null;
+            }
+          }
+        }
         this.lookTo(p, sc.px, 0.9 + sc.y, sc.pz);
-        this.do(p, this.rnd() < 0.4 ? G.shocked : 0, 2);
+        this.do(p, this.rnd() < 0.4 ? (glad ? G.point : G.shocked) : 0, 2);
       }
-      if (sc.t > 5) sc.stage = 1;
-      if (sc.t > 4.4 && l.length) this.say('crowd', this.one(l));
+      if (sc.t > (glad ? sc.len - 9 : 5)) sc.stage = 1;
+      if (sc.t > 4.4 && l.length && (!glad || l.some((p) => p.set))) this.say(glad ? 'admire' : 'crowd', this.one(l));
     }
     for (const p of l) {
       if (!p.set || p.stepT < p.hold) continue;
@@ -1465,7 +1564,14 @@ export class Social {
       const r = this.rnd(), next = l[(p.part + 1) % l.length];
       p.goYaw = Math.atan2(sc.px - p.x, sc.pz - p.z);
       this.lookTo(p, sc.px, 0.9 + sc.y, sc.pz);
-      if (r < 0.26 && p.age === 'adult') this.do(p, G.film);
+      if (glad) {
+        if (r < 0.36 && p.age === 'adult') this.do(p, r < 0.3 ? G.film : G.selfie);
+        else if (r < 0.5) this.do(p, G.point, 2);
+        else if (p.age === 'child') this.do(p, r < 0.8 ? G.cheer : G.wave, 2.4);
+        else if (r < 0.62) this.do(p, G.wobble);
+        else if (r < 0.74) this.do(p, p.fem ? G.folded : this.one([G.hips, G.behind]));
+        else if (next && next !== p) this.face(p, next), this.face(next, p), this.do(p, this.one([G.tell, G.tell2, G.laugh]), 2.5), this.do(next, G.nod, 2.5);
+      } else if (r < 0.26 && p.age === 'adult') this.do(p, G.film);
       else if (r < 0.4) this.do(p, G.point, 2);
       else if (r < 0.5 && p.age === 'adult') this.do(p, G.callTalk);
       else if (r < 0.62) this.do(p, G.shocked, 2.4);
@@ -1544,9 +1650,9 @@ export class Social {
   }
 
   /** A line from somebody near a player who isn't roaring past; seldom, so that a street isn't a radio play. */
-  private say(ev: 'greet' | 'bargain' | 'chai' | 'hail' | 'crowd' | 'help', p: Ped) {
+  say(ev: Parameters<Crowd['say']>[0], p: Ped, urgent = false) {
     const c = this.crowd;
-    if (this.hush > 0 || c.car.speed > 6 || (p.x - c.car.x) ** 2 + (p.z - c.car.z) ** 2 > 14 * 14) return;
+    if ((this.hush > 0 && !urgent) || (c.car.speed > 6 && !urgent) || (p.x - c.car.x) ** 2 + (p.z - c.car.z) ** 2 > 14 * 14) return;
     this.hush = ev === 'help' || ev === 'crowd' ? 5 : 11 + this.rnd() * 9;
     c.say(ev, p);
   }
@@ -1598,8 +1704,11 @@ export class Social {
 
   /** Walking past someone coming the other way: a hello between those who know each other. */
   pass(p: Ped, q: Ped) {
-    if (p.met > 0 || q.met > 0 || p.g || q.g || p.stick || q.stick || p.age === 'child' || q.age === 'child' || this.rnd() > 0.12) return;
-    const g = p.age === 'old' || q.age === 'old' || this.rnd() < 0.5 ? G.namaste : G.wave;
+    if (p.met > 0 || q.met > 0 || p.g || q.g || p.stick || q.stick || p.age === 'child' || q.age === 'child') return;
+    // (Strangers: now and then a look and a nod, after you.)
+    const r = this.rnd();
+    if (r > 0.27) return;
+    const g = r > 0.12 ? G.nod : p.age === 'old' || q.age === 'old' || this.rnd() < 0.5 ? G.namaste : G.wave;
     p.met = q.met = 30;
     this.do(p, g, 1.7);
     this.do(q, g, 1.7);
@@ -1633,7 +1742,7 @@ const sits = (p: Ped) => p.age === 'adult' && !p.fem && !p.kurta;
 
 /** Who goes with whom in what. */
 function suits(kind: KindName, q: Ped, lead: Ped) {
-  if (q.trait & TRAIT.hurry && kind !== 'bus' && kind !== 'meet') return false;
+  if (q.trait & TRAIT.hurry && kind !== 'bus' && kind !== 'meet' && kind !== 'ask') return false;
   if (q.age === 'child') return kind === 'photo' || (kind === 'chat' && lead.age === 'child');
   if (kind === 'chat') return q.fem === lead.fem || (q.slot + lead.slot) % 3 === 0;
   if (kind === 'sit') return sits(q);

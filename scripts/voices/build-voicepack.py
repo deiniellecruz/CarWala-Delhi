@@ -34,13 +34,13 @@ OUT = ROOT / 'public/voicepack'
 VERSION = 2
 CHUNK = 2 * 1024 * 1024
 
-# Same line table as build-voices.py (scripts/voices/lines.py): every line in Devanagari, plus
-# the women's forms of lines, which only the female characters record.
+# Same line table as build-voices.py (scripts/voices/lines.py): every line in Devanagari;
+# the female characters record the women's forms, and not what only men say.
 sys.path.insert(0, str(ROOT / 'scripts/voices'))
-from lines import FEMININE, LINES
+from lines import LINES, WOMEN
 
 DEVA = sorted(set(LINES.values()))
-DEVA_F = sorted(set(LINES.values()) | set(FEMININE.values()))
+DEVA_F = sorted(set(WOMEN.values()))
 
 MODEL = {'m': 'hi_IN-pratham-medium.onnx', 'f': 'hi_IN-priyamvada-medium.onnx'}
 # character: (gender, length_scale, noise_scale, noise_w_scale, semitones, formant)

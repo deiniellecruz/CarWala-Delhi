@@ -4,7 +4,7 @@ import { WORLD } from '../world/zones';
 import FROZEN from './events.frozen.json' with { type: 'json' };
 import CITY from './events.city.json' with { type: 'json' };
 
-export type EventKind = 'sprint' | 'circuit' | 'timetrial' | 'rush' | 'delivery' | 'kidnap';
+export type EventKind = 'sprint' | 'circuit' | 'timetrial' | 'rush' | 'delivery' | 'kidnap' | 'chase';
 
 export const EVENT_LABELS: Record<EventKind, string> = {
   sprint: 'Sprint',
@@ -13,6 +13,7 @@ export const EVENT_LABELS: Record<EventKind, string> = {
   rush: 'Checkpoint rush',
   delivery: 'Parcel delivery',
   kidnap: 'Omni kidnapping',
+  chase: 'Gang chase',
 };
 
 export interface EventDef {
@@ -103,7 +104,7 @@ const SOUTH_NAMES = {
 };
 
 /** Average speeds (m/s) that set the gold time for each kind of route. */
-const PACE: Record<EventKind, number> = { sprint: 15, circuit: 14, timetrial: 17, rush: 11, delivery: 12, kidnap: 11 };
+const PACE: Record<EventKind, number> = { sprint: 15, circuit: 14, timetrial: 17, rush: 11, delivery: 12, kidnap: 11, chase: 17 };
 
 /**
  * Builds the event list from the road graph: sprints and time trials along
@@ -256,10 +257,10 @@ export function generateEvents(graph: RoadGraph, hub?: { x: number; z: number },
 }
 
 /** Kinds raced against rivals (the rest are against the clock: trials, rushes, deliveries). */
-export const RACEABLE: Record<EventKind, boolean> = { sprint: true, circuit: true, timetrial: false, rush: false, delivery: false, kidnap: false };
+export const RACEABLE: Record<EventKind, boolean> = { sprint: true, circuit: true, timetrial: false, rush: false, delivery: false, kidnap: false, chase: false };
 
 /** Kinds with a time limit (the bronze time) instead of a finish at any time. */
-export const TIMED: Record<EventKind, boolean> = { sprint: false, circuit: false, timetrial: false, rush: true, delivery: true, kidnap: true };
+export const TIMED: Record<EventKind, boolean> = { sprint: false, circuit: false, timetrial: false, rush: true, delivery: true, kidnap: true, chase: true };
 
 /** Out of 100 races, how many have a gang in the field at each tier (a race with one on Easy has one on Medium and Hard too). */
 const GANG_SHARE: Record<BotLevel, number> = { easy: 17, medium: 36, hard: 56 };
@@ -293,6 +294,7 @@ export const EVENT_BLURBS: Record<EventKind, string> = {
   rush: 'Hit every checkpoint, in any order, before time runs out.',
   delivery: 'Get the parcel there in time. Damage comes out of the fee.',
   kidnap: 'White Omni, two goons, one rich builder. Grab him, shake off his black Fortuner and reach the adda. Dents come out of the ransom.',
+  chase: 'A black Fortuner is off with the takings. Ram it, or let your goondas in the white one shoot it up, before it reaches its adda. More black cars will come for you.',
 };
 
 /** The part of the city an event belongs to (ids outside Old Delhi start with the area's id). */
@@ -323,6 +325,6 @@ export function eventDifficulty(e: EventDef): number {
   const km = Math.max(0.3, e.length / 1000);
   // Rushes wander by design: their scatter isn't twistiness.
   const twist = e.kind === 'rush' ? 1.2 : turn / km;
-  const score = twist * 0.55 + km * 0.32 + (e.kind === 'timetrial' ? 0.5 : e.kind === 'rush' ? 0.6 : e.kind === 'kidnap' ? 0.9 : 0) + (e.laps > 1 ? 0.4 : 0);
+  const score = twist * 0.55 + km * 0.32 + (e.kind === 'timetrial' ? 0.5 : e.kind === 'rush' ? 0.6 : e.kind === 'kidnap' ? 0.9 : e.kind === 'chase' ? 1.1 : 0) + (e.laps > 1 ? 0.4 : 0);
   return score < 1.3 ? 0 : score < 2.1 ? 1 : score < 3 ? 2 : 3;
 }

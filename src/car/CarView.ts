@@ -4,12 +4,12 @@ import { float, instancedDynamicBufferAttribute, mix, normalView, positionGeomet
 import { RIDE, S, W, type CarInfo } from '../sim/SimBridge';
 import { buildCar, setFinish, type BuiltCar, type CarLook } from '../cars/CarModel';
 import { bakedCar, loadCar } from '../cars/baked';
+import { roll } from '../cars/roll';
 import type { CarDef } from '../cars/catalog';
 import { Cabin } from './Cabin';
 import type { Blast } from '../game/Blast';
 import { RiderFall, type Ray } from '../cars/RiderFall';
 
-const TAU = Math.PI * 2;
 /** Exhaust flames: up to two tailpipes, an outer flame and a hot core at each. */
 const PIPES = 2;
 const FLAMES = PIPES * 2;
@@ -34,14 +34,6 @@ function flameGeometry() {
   }
   g.computeVertexNormals();
   return g;
-}
-
-/** Shortest-path interpolation for angles wrapped to [0, 2π). */
-function lerpAngle(a: number, b: number, t: number) {
-  let d = (b - a) % TAU;
-  if (d > Math.PI) d -= TAU;
-  if (d < -Math.PI) d += TAU;
-  return a + d * t;
 }
 
 /**
@@ -139,6 +131,23 @@ export class CarView {
   }
 
   private wants = '';
+  private bench = false;
+  private unfitted: CarDef | null = null;
+
+  /**
+   * On the garage's turntable the driver's seat is never seen, and fitting it is half the work of a rebuild:
+   * there it waits until the car leaves.
+   */
+  set onBench(on: boolean) {
+    this.bench = on;
+    if (!on && this.unfitted) this.fitCabin(this.unfitted);
+  }
+
+  private fitCabin(def: CarDef) {
+    this.unfitted = null;
+    this.cabin.fit(def, this.car);
+    if (!this.cabin.root.parent) this.root.add(this.cabin.root);
+  }
 
   /** (Re)builds the body for a car model and look. */
   build(def: CarDef, look: CarLook, info: CarInfo) {
@@ -147,6 +156,8 @@ export class CarView {
     if (this.car) {
       this.root.remove(this.car.root);
       retire(this.car.root);
+      // (`retire` leaves the shapes of instanced meshes alone, as streets share theirs; a car's nuts, vents and wheels are its own.)
+      this.car.root.traverse((o) => void (o instanceof THREE.InstancedMesh && o.geometry.dispose()));
     }
     this.car = buildCar(def, look, info.wheelMounts, info.wheelRadius, info.suspRest);
     // The full model may still be on its way: the coarse one stands in until it lands.
@@ -164,8 +175,8 @@ export class CarView {
     this.pipes[1].set(-ex.x, ex.y, ex.z);
     this.boost = this.pops = this.popFlash = 0;
     this.root.add(this.car.root);
-    this.cabin.fit(def, this.car);
-    if (!this.cabin.root.parent) this.root.add(this.cabin.root);
+    if (this.bench) this.unfitted = def;
+    else this.fitCabin(def);
     this.car.headPos.forEach((p, i) => {
       this.beams[i].position.copy(p);
       this.beams[i].target.position.set(p.x * 0.6, p.y - 1.2, p.z + 14);
@@ -222,7 +233,7 @@ export class CarView {
       const pivot = c.pivots[i];
       pivot.position.y = this.info.wheelMounts[i][1] - susp;
       pivot.rotation.y = i < 2 ? steer : 0;
-      c.spinners[i].rotation.x = lerpAngle(prev[b + W.spin], curr[b + W.spin], alpha);
+      c.spinners[i].rotation.x = roll(c.spinners[i].rotation.x, curr[b + W.omega], dt);
     }
 
     c.headLamp.emissiveIntensity = lights.night ? 6 : 0.4;

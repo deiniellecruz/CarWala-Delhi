@@ -15,6 +15,10 @@ import { Afloat, wade } from './wade';
 const STEP = 1 / SIM_HZ;
 /** From the driver's seat the car goes down only this far (m), so that the floor stays dry; the water round it comes up the rest of the way. */
 const DRY = 0.13;
+/** Nitro in the water: so many times the paddling. */
+const JET = 1.75;
+/** Coming down on water faster than this (m/s, forwards) it skips like a stone, with this share of its fall. */
+const SKIP = 12, BOUNCE = 0.5;
 /** How far the eye stays above the water (m). */
 const EYE = 0.28;
 /** A breath of wind on still water (m/s). */
@@ -86,6 +90,8 @@ export class Wading {
     // Behind the title screen: the outlines take a few hundredths of a second to sort.
     const build = () => {
       this.map = new WaterMap(g.graph);
+      g.graph.shallows.map = this.map;
+      g.graph.shallows.onSplash = (x, z, power) => void this.struck(x, 0, z, power);
       this.shore = new Shore(this.map);
       this.rivers();
       this.sim.warm();
@@ -136,19 +142,21 @@ export class Wading {
     m.yaw = s[S.yawRate];
     m.steer = s[S.steer];
     // (Afloat the brake paddles backwards: carried along, it never stands still enough for reverse gear.)
-    m.drive = s[S.gear] < 0 ? -t : t;
+    // (And nitro pushes on the water as well as on the road.)
+    m.drive = s[S.gear] < 0 ? -t : t * (g.nitro.active ? JET : 1);
     m.ux = this.stream.x;
     m.uz = this.stream.z;
     car.step(STEP, b, m);
     // How far its left side and its nose are up in the physics.
     const q = S.quat, lean = 2 * (s[q] * s[q + 1] + s[q + 3] * s[q + 2]), rear = 2 * (s[q + 1] * s[q + 2] - s[q + 3] * s[q]);
-    car.push(this.give, STEP, sim.getParam(this.massAt()) || 1100, s[S.pos], s[S.pos + 1], s[S.pos + 2], lean, rear, m);
+    car.push(this.give, STEP, this.mass(), s[S.pos], s[S.pos + 1], s[S.pos + 2], lean, rear, m);
     this.pose();
   }
   private give = (ix: number, iy: number, iz: number, px: number, py: number, pz: number) => this.g.sim.applyCarImpulse(ix, iy, iz, px, py, pz);
   private massIx = -1;
-  private massAt() {
-    return this.massIx < 0 ? (this.massIx = this.g.sim.paramIndex('mass')) : this.massIx;
+  private mass() {
+    if (this.massIx < 0) this.massIx = this.g.sim.paramIndex('mass');
+    return this.g.sim.getParam(this.massIx) || 1100;
   }
 
   /** Draws the car as it lies in the water. */
@@ -200,7 +208,11 @@ export class Wading {
       // Set down somewhere else: at rest there.
       car.clear();
       car.y = Math.min(car.rest, (b[0] + b[1] + b[2] + b[3]) / 4);
-    } else if (this.wasOver <= 0 && over > 0) car.plunge(-this.fell);
+    } else if (this.wasOver <= 0 && over > 0) {
+      const v = g.sim.carVelocity(this.vel);
+      if (this.fell < -2 && Math.hypot(v.x, v.z) > SKIP && b[0] + b[1] + b[2] + b[3] > 0.4) g.sim.applyCarImpulse(0, this.mass() * Math.min(4.5, -this.fell * (1 + BOUNCE)), 0, x, s[S.pos + 1], z);
+      else car.plunge(-this.fell);
+    }
     this.wasOver = over;
     if (!car.wet && b[0] + b[1] + b[2] + b[3] <= 0) {
       if (g.car.sink || waterU.rise.value) {
@@ -303,6 +315,11 @@ export class Wading {
       } else if (sp > 4)
         fx.add(Spray.Mist, x - ux * hw + rx * hw * 1.1, 0.35 + Math.random() * 0.3, z - uz * hw + rz * hw * 1.1, ux * sp * 0.4 + rx * (0.5 + sp * 0.08), 0.5 + sp * 0.07, uz * sp * 0.4 + rz * (0.5 + sp * 0.08),
           0.7 + Math.random() * 0.6, (0.6 + quick * 0.7) * size, 1.6);
+    }
+    // Skimming: a rooster tail stands up behind the driven wheels.
+    if (this.float.plane > 0.3 && Math.random() < dt * 55 * this.float.plane) {
+      const o = -arm - back * 0.7, side = (Math.random() - 0.5) * hw * 1.4, k = 0.7 + Math.random() * 0.5, up = Math.min(6.5, 1.4 + sp * 0.28) * k;
+      this.throw(Math.random() < 0.6 ? Spray.Sheet : Spray.Drops, x + sy * o + cy * side, 0.1, z + cy * o - sy * side, ux * sp * 0.35 + cy * side * 0.8, up, uz * sp * 0.35 - sy * side * 0.8, 0.8 + Math.random() * 0.4, (0.3 + Math.random() * 0.35) * size, 1.9);
     }
     // Each wheel stirs; a car standing still trembles with its engine, and the water shows it.
     if (sp > 0.35 && (this.wheelT -= dt) <= 0) {

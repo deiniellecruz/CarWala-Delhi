@@ -154,7 +154,7 @@ for (const [name, x, z] of PLACES) {
 const { begun, done } = crowd.social.count;
 console.log('  begun', JSON.stringify(begun), '\n  seen through', JSON.stringify(done), 'broken off', crowd.social.count.broken);
 if (list || road + walls + close) for (const [k, v] of [...wrong].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`    ${v} × ${k}`);
-for (const k of ['chat', 'meet', 'bargain', 'bus', 'photo', 'selfie', 'sit', 'hail']) check((done[k] ?? 0) > 0, `${k}: ${begun[k] ?? 0} begin, ${done[k] ?? 0} are seen through`);
+for (const k of ['chat', 'meet', 'bargain', 'bus', 'photo', 'selfie', 'sit', 'hail', 'ask']) check((done[k] ?? 0) > 0, `${k}: ${begun[k] ?? 0} begin, ${done[k] ?? 0} are seen through`);
 check((done.ride ?? 0) > 0, `${done.ride ?? 0} of them get their auto and ride off`);
 check((done.guest ?? 0) > 3, `${done.guest ?? 0} guests of the stall and the cart have had theirs`);
 check(about / PLACES.length >= 3, `${(about / PLACES.length).toFixed(1)} scenes on average within 40 m`);
@@ -196,6 +196,41 @@ for (let k = 0; k < 6; k++) {
 }
 check((done.gather ?? 0) > gathered, `people gather round an accident and go again (${(done.gather ?? 0) - gathered} of 6)`);
 check((done.help ?? 0) > helped, `and somebody is helped up (${(done.help ?? 0) - helped} of 6)`);
+// The player: he lets them cross, sounds his horn, parks something worth seeing, drives through the wet.
+{
+  const M = crowd.social.manners, n = M.count, [, x, z] = PLACES[0];
+  hours = 17;
+  for (let i = 0; i < 2400 && (n.thanks < 2 || i < 600); i++) {
+    // Wherever somebody is crossing: standing 6 m short of him, looking at him.
+    const p = crowd.peds.find((q) => q.crossing && q.seen <= 0 && Math.hypot(q.x - x, q.z - z) < 50), a = p ? Math.atan2(p.nz, -p.nx) : 0;
+    if (p) step(p.x - Math.sin(a) * 7, p.z - Math.cos(a) * 7, a);
+    else step(x, z);
+  }
+  check(n.thanks > 0, `${n.thanks} thank a driver who lets them cross`);
+  for (let k = 0; k < 8; k++) {
+    for (let i = 0; i < 260; i++) step(x, z);
+    crowd.honk(x, z);
+  }
+  check(n.waves > 0 && n.ears === 0, `${n.waves} wave or nod at a horn, or at the car`);
+  for (let k = 0; k < 5; k++) {
+    crowd.honk(x, z);
+    for (let i = 0; i < 30; i++) step(x, z);
+  }
+  check(n.ears > 0, `${n.ears} hold their ears or complain when it goes on and on`);
+  const admired = done.admire ?? 0;
+  M.wow = 1;
+  let most = 0;
+  for (let i = 0; i < 5400; i++) {
+    const [, ax, az] = PLACES[Math.floor(i / 1800) % 3];
+    step(ax, az);
+    most = Math.max(most, crowd.social.scenes.find((q) => q.kind === 'admire')?.cast.length ?? 0);
+  }
+  check(n.looks > 0 && n.admire > 0 && most > 1 && (done.admire ?? 0) > admired, `${n.looks} stop to look at a car worth it, ${most} stand round it, and they go again`);
+  M.wow = 0;
+  const p = crowd.peds.find((q) => q.scene === null && q.role === 0 && q.down <= 0 && q.shock <= 0 && q.flee <= 0 && !q.home);
+  if (p) M.splash(p.x, p.z, 1);
+  check(n.splashed > 0, 'somebody splashed says so');
+}
 hours = 3;
 for (let i = 0; i < 1800; i++) step(PLACES[0][1], PLACES[0][2]);
 check(crowd.social.scenes.length < 12, `at three in the morning only ${crowd.social.scenes.length} are left`);

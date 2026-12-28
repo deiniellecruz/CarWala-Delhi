@@ -56,6 +56,7 @@
 .ev-tag.k-rush { background: #b28dff; }
 .ev-tag.k-delivery { background: #7ff0a0; }
 .ev-tag.k-kidnap { background: #f4f4f0; }
+.ev-tag.k-chase { background: #ff6a5e; }
 .ev-card .ev-tag { position: absolute; top: 8px; left: 8px; }
 .ev-laps { position: absolute; top: 8px; right: 8px; padding: 3px 7px; font: 800 11px/1 var(--ui-font); color: #fff; background: rgba(0, 0, 0, 0.65); }
 .ev-badges { position: absolute; top: 34px; left: 8px; display: flex; gap: 5px; align-items: center; }
@@ -301,7 +302,7 @@ body.in-menu :is(.race-pop, .race-arrow, .race-alert, .race-tow, .race-say) { di
   .race-alert { top: 172px; font-size: 14px; }
   body.in-event .al-stuck.al-stuck { top: 206px; }
   /* The standings take the place of the buttons on the right (the menu and the map stay). */
-  body.in-event .gearbox button:not([data-g='menu'], [data-g='map']) { display: none; }
+  body.in-event .hud-buttons button:not([data-g='menu'], [data-g='map']) { display: none; }
   .race-tow { bottom: 112px; font-size: 12px; }
   .race-say { bottom: 76px; font-size: 14px; }
   .race-board { width: 158px; right: 10px; top: 58px; }

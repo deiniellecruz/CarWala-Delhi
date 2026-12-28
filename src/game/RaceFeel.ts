@@ -570,7 +570,7 @@ export class RaceFeel {
     if (this.sayT > 0 || now - (this.passSaid.get(b) ?? -1e9) < 14000) return;
     const clean = g.settings.streetTalk === 'clean', pool = (b.thug && what !== 'slip' ? GANG_SAY : SAY[what]).filter((l) => !(l.rude && clean));
     const l = pool[this.voiceNo++ % pool.length].line, id = VOICE_CLIPS[l];
-    if (!id) return;
+    if (!id || !g.barks.take(2)) return;
     this.passSaid.set(b, now);
     this.sayT = 2.6;
     if (g.settings.subtitles) {
@@ -579,7 +579,7 @@ export class RaceFeel {
     }
     if (g.barks.volume <= 0) return;
     const she = WOMEN.has(b.name);
-    void g.barks.clipPlayer?.(`${import.meta.env.BASE_URL}voices/${she ? 'f' : 'm'}/${id}.mp3`, b.thug ? 0.9 : 1.02, b.x, b.z).then((len) => len > 0 && g.barks.duck(len + 0.1));
+    void g.barks.clipPlayer?.(`${import.meta.env.BASE_URL}voices/${she ? 'f' : 'm'}/${id}.mp3`, b.thug ? 0.9 : 1.02, b.x, b.z, 0.6).then((len) => len > 0 && g.barks.duck(len + 0.1, 0.5));
   }
 
   // ---- The finish ----

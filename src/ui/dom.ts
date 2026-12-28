@@ -74,8 +74,13 @@ export function moveFocus(root: HTMLElement, dx: number, dy: number) {
   return true;
 }
 
-/** Steps a focused slider or drop-down by one notch (D-pad left/right). */
+/** Steps a focused slider, drop-down or stepper row by one notch (D-pad left/right). */
 export function stepControl(el: Element | null, d: number) {
+  // A row that turns through its values itself (`data-step`).
+  if (el instanceof HTMLElement && el.dataset.step !== undefined) {
+    el.dispatchEvent(new CustomEvent('step', { detail: d }));
+    return true;
+  }
   if (el instanceof HTMLInputElement && el.type === 'range') {
     const step = Number(el.step) || 1;
     const v = Math.min(Number(el.max), Math.max(Number(el.min), Number(el.value) + d * step));
@@ -187,6 +192,10 @@ export function arrowNav(e: KeyboardEvent, root: HTMLElement) {
   if (!d) return false;
   const t = e.target as HTMLElement;
   if (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox' && t.type !== 'color') return false;
+  if (d[0] && t.dataset.step !== undefined) {
+    e.preventDefault();
+    return stepControl(t, d[0]);
+  }
   if ((t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type === 'range')) && d[0]) return false;
   e.preventDefault();
   moveFocus(root, d[0], d[1]);

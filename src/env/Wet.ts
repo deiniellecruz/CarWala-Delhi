@@ -17,12 +17,27 @@ export const wetU = {
   rain: uniform(0),
   /** Drops on the camera lens 0..1 (chase cameras only). */
   lens: uniform(0),
+  /** 1: the drops are on a visor in the wind and run back over it, 0: on a lens. */
+  visor: uniform(0),
   /** 1 while the camera is in a closed cabin: no rain falls within arm's reach (set by the game). */
   inside: uniform(0),
+  /** Water the cars ahead throw at this one 0..1: the windscreen's wipers fight it as they do the rain (race/fx). */
+  thrown: uniform(0),
   /** Strength of the light patterns under standing water. */
   caustics: uniform(6),
   /** Lightning flash 0..1. */
   flash: uniform(0),
+};
+
+/** The strip the cars have dried on a race circuit: a map of it (red: 1 on the line) over the ground, and how much drier it is 0..1. Only the circuit sets it. */
+const dryPixel = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat);
+dryPixel.needsUpdate = true;
+export const lineMap = dryPixel;
+export const lineU = {
+  on: uniform(0),
+  /** West and south edge, 1 / width, 1 / depth (m). */
+  box: uniform(new THREE.Vector4(0, 0, 1, 1)),
+  k: uniform(0),
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

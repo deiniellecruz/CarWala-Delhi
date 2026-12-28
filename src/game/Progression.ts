@@ -2,7 +2,9 @@ import { beamMaterial, beamNight } from '../render/beam';
 import * as THREE from 'three/webgpu';
 import type { Game } from './Game';
 import { S } from '../sim/SimBridge';
+import { GangChase } from './GangChase';
 import { Kidnap } from './Kidnap';
+import type { Job } from './job';
 import { buildEvents, EVENT_LABELS, gangBonus, RACEABLE, TIMED, type EventDef } from './events';
 import type { Blip } from '../ui/Minimap';
 import { VisualCar } from '../net/VisualCar';
@@ -39,6 +41,8 @@ interface Coin {
 
 type RunState = 'idle' | 'countdown' | 'running' | 'done';
 
+/** Events with a story: the next one offered is another of the same. */
+const JOBS = new Set<EventDef['kind']>(['kidnap', 'chase']);
 /** For each time an Omni job's Fortuner is shaken off (₹). */
 const SHAKE_PAY = 250;
 /** Seconds a reset to the road costs in an event. */
@@ -113,8 +117,8 @@ export class Progression {
   /** Rivals in the current race (null: against the clock or online). */
   bots: RaceBots | null = null;
   botLevel: BotLevel | null = null;
-  /** The Omni job under way. */
-  job: Kidnap | null = null;
+  /** The Omni job or gang chase under way. */
+  job: Job | null = null;
   /** The route on the ground and where you are on it (null: a rush, whose stops go in any order). */
   private path: RacePath | null = null;
   private tracker: Tracker | null = null;
@@ -330,7 +334,8 @@ export class Progression {
   private refreshBlips() {
     const blips: Blip[] = [];
     if (this.active && this.state !== 'done') {
-      const cps = this.active.checkpoints;
+      // (A chase: only where they are making for.)
+      const cps = this.active.kind === 'chase' ? this.active.checkpoints.slice(-1) : this.active.checkpoints;
       if (this.active.kind === 'rush') cps.forEach((c, i) => !this.done.has(i) && blips.push({ x: c.x, z: c.z, color: '#ffb020', glyph: '', pinned: false, size: 6, kind: 'checkpoint' }));
       else {
         const c = cps[this.cp];
@@ -436,6 +441,7 @@ export class Progression {
     this.clearBots();
     this.endJob();
     if (e.kind === 'kidnap') this.job = new Kidnap(g, e);
+    else if (e.kind === 'chase') this.job = new GangChase(g, e);
     this.resultEl.classList.add('hidden');
     // Started from the Events tab while parked on a start: drop the roadside prompt.
     this.hidePrompt();
@@ -459,7 +465,7 @@ export class Progression {
     } catch {
       /* none */
     }
-    this.path = e.kind === 'rush' ? null : new RacePath(g.graph, e, 46);
+    this.path = e.kind === 'rush' || e.kind === 'chase' ? null : new RacePath(g.graph, e, 46);
     this.tracker = this.path && new Tracker(this.path);
     if (this.tracker) this.tracker.s = this.tracker.at = this.path!.startS;
     this.countdown = 3.5;
@@ -496,12 +502,14 @@ export class Progression {
     this.feel.begin(e, this.path, this.tracker, this.bots);
     await g.teleport(x, (y ?? this.groundY(x, z)) + 0.6, z, yaw);
     if (id !== this.runId) return;
+    await this.job?.ready?.();
+    if (id !== this.runId) return;
     // The count starts once the car is on the line (streaming the start in can take a moment).
     this.arrived = true;
     this.countdown = 3.5;
     this.throttleAt = -1;
-    // Thinner traffic for a race against rivals (they weave through what's left).
-    if (this.bots) g.setBusy(0.6);
+    // Thinner traffic for a race against rivals (they weave through what's left), and for a chase.
+    if (this.bots || e.kind === 'chase') g.setBusy(0.6);
     g.nitro.amount = nitroSpec(g.save.data.owned[g.save.data.current].upgrades.nitro).capacity;
     this.refreshBlips();
     this.hudEl.classList.remove('hidden');
@@ -553,6 +561,8 @@ export class Progression {
   /** The faster of the local best and the online record, replayed as a see-through car. */
   private async loadGhost(e: EventDef) {
     this.clearGhost();
+    // (Every chase goes its own way.)
+    if (e.kind === 'chase') return;
     let run: GhostRun | null = null;
     try {
       const raw = localStorage.getItem(`carwala.ghost.${e.id}`);
@@ -627,7 +637,7 @@ export class Progression {
     const p = this.game.car.position, wins = level ? botWins() : null, best = this.game.save.data.best;
     let near: EventDef | null = null, nd = Infinity, any: EventDef | null = null, ad = Infinity;
     for (const x of this.events) {
-      if (x === e || (level && !RACEABLE[x.kind]) || (e.kind === 'kidnap') !== (x.kind === 'kidnap')) continue;
+      if (x === e || (level && !RACEABLE[x.kind]) || ((JOBS.has(e.kind) || JOBS.has(x.kind)) && e.kind !== x.kind)) continue;
       const d = Math.hypot(x.start.x - p.x, x.start.z - p.z);
       if (d < ad) {
         ad = d;
@@ -730,6 +740,7 @@ export class Progression {
       });
       this.cp = best;
     }
+    if (e.kind === 'chase') return; // (it routes to the car)
     const c = e.checkpoints[this.cp];
     this.game.routeTo(c ?? null, c ? this.lineAhead() : null);
     this.placeGates();
@@ -916,8 +927,7 @@ export class Progression {
     }
     // Pulse the gate.
     const pulse = 1 + Math.sin(this.t * 6) * 0.04;
-    // (Out of the picture while he is being bundled in.)
-    if (this.job) this.gate.visible = this.job.stage !== 'stop' && this.job.stage !== 'grab';
+    if (this.job) this.gate.visible = this.job.gate;
     this.gate.scale.set(pulse * this.gateW, pulse, pulse);
 
     // A rush's stops count in any order: whichever one you drive into, not just the one the GPS picked.
@@ -927,7 +937,7 @@ export class Progression {
     }
     const c = e.checkpoints[this.cp];
     if (this.job) {
-      // An Omni job goes by what happens at the kerb, not by lines across the road.
+      // A job goes by what happens in it, not by lines across the road.
       const r = this.job.update(dt);
       if (r === 'in') {
         this.cp = 1;
@@ -987,7 +997,7 @@ export class Progression {
       if (e.kind === 'delivery' || e.kind === 'kidnap') {
         // Damage on the way comes out of the fee.
         const cut = Math.round(pay * Math.min(0.8, this.hurt * (this.job ? 1 : 2.5)));
-        if (cut > 0) extra = `<div class="er-line">${this.job ? 'Builder ji got bruised' : 'Parcel damage'} −₹${cut.toLocaleString('en-IN')}</div>`;
+        if (cut > 0) extra = `<div class="er-line">${e.kind === 'kidnap' ? 'Builder ji got bruised' : 'Parcel damage'} −₹${cut.toLocaleString('en-IN')}</div>`;
         pay -= cut;
       }
       const prev = d.best[e.id];

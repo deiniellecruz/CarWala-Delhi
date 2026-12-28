@@ -11,6 +11,7 @@ import type { BuiltCar } from '../cars/CarModel';
 import type { CarDef } from '../cars/catalog';
 import { ball, merge, pipe, rod, roundBox, turned, type P3 } from '../cars/models/surf';
 import type { Seat, SeatKind } from './Seat';
+import { wetU } from '../env/Wet';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
@@ -183,6 +184,14 @@ export class Cabin {
   private glassIn: THREE.Mesh;
   private shellIn: THREE.Mesh;
   private mirror: THREE.Mesh;
+  /** The interior mirror's middle and size in the car, where there is one. */
+  glass: { p: THREE.Vector3; w: number; h: number } | null = null;
+  private street: THREE.Material;
+  /** A true picture for the interior mirror (races draw one); null: the simple street of its own shader. */
+  reflect(m: THREE.Material | null) {
+    const to = m ?? this.street;
+    if (this.mirror.material !== to) this.mirror.material = to;
+  }
   private arms: { mesh: THREE.Mesh; wrist: THREE.Vector3; shoulder: THREE.Vector3; pole: THREE.Vector3 }[] = [];
   private dialBase = new THREE.Matrix4();
   /** Shrinks wheel, hands and dials towards the eye (see Seat.near), and the wheel's place before that. */
@@ -238,6 +247,7 @@ export class Cabin {
     this.wheel = add(dot3('color'), this.plain, this.wheelAt);
     this.dials = add(new THREE.PlaneGeometry(1, 1), this.dialMaterial(), this.dialsAt);
     this.mirror = add(dot3(), this.mirrorMaterial());
+    this.street = this.mirror.material as THREE.Material;
     this.shellIn = add(dot3(), this.lining);
     this.glassIn = add(dot3(), this.glassMaterial());
     this.dials.receiveShadow = this.mirror.receiveShadow = this.glassIn.receiveShadow = false;
@@ -334,6 +344,7 @@ export class Cabin {
 
     const m = seat.mirror;
     this.mirror.visible = !!m;
+    this.glass = m ?? null;
     if (m) {
       // Turned so that its middle looks straight back past the driver's head.
       const p = this.v1.copy(m.p), to = this.v2.copy(seat.eye).sub(p).normalize(), n = this.v3.set(0, -0.035, -1).normalize().add(to).normalize().clone();
@@ -604,16 +615,17 @@ export class Cabin {
     u.dist.value = (u.dist.value + s[S.speed] * dt + 6600) % 6600;
 
     // Wipers: steady in rain, slower in drizzle; they finish the stroke and park.
-    if (view.rain > 0.08) this.wiping = true;
+    const rain = Math.max(view.rain, wetU.thrown.value);
+    if (rain > 0.08) this.wiping = true;
     if (this.wiping) {
-      const cycle = view.rain > 0.5 ? PERIOD : PERIOD + 1.6;
+      const cycle = rain > 0.5 ? PERIOD : PERIOD + 1.6;
       this.wipeT += dt;
-      if (this.wipeT >= cycle) (this.wipeT = 0), (this.wiping = view.rain > 0.08);
+      if (this.wipeT >= cycle) (this.wipeT = 0), (this.wiping = rain > 0.08);
       u.cycle.value = cycle;
     }
     u.wipe.value = this.wipeT;
     u.clock.value = (u.clock.value + dt) % 3600;
-    u.rain.value += (Math.min(1, view.rain * 1.2) - u.rain.value) * (1 - Math.exp(-dt * 1.5));
+    u.rain.value += (Math.min(1, rain * 1.2) - u.rain.value) * (1 - Math.exp(-dt * 1.5));
     (u.drop.value as THREE.Color).copy(view.haze).multiplyScalar(1.15).addScalar(0.02);
   }
 

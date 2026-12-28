@@ -23,18 +23,25 @@ export interface Wade {
  * part of it that is under. Bikes keep their seat dry, the auto its driver.
  */
 export function wade(d: CarDef): Wade {
-  if (d.model === 'tank') return { limit: 1.1, lift: 0.3, floats: false, drag: 0.35, push: 3.6 };
-  if (d.model === 'gunTruck') return { limit: 0.92, lift: 0.6, floats: false, drag: 0.6, push: 4 };
-  if (d.model === 'f1') return { limit: 0.42, lift: 0.96, floats: true, drag: 1.1, push: 4.6 };
-  if (d.style === 'bike') return { limit: 0.46, lift: 0.4, floats: false, drag: 0.8, push: 3.4 };
-  if (d.style === 'auto') return { limit: 0.5, lift: 0.93, floats: true, aft: 0.3, drag: 0.9, push: 3.8 };
+  if (d.model === 'tank') return { limit: 1.1, lift: 0.3, floats: false, drag: 0.35, push: 4 };
+  if (d.model === 'gunTruck') return { limit: 0.92, lift: 0.6, floats: false, drag: 0.6, push: 5 };
+  if (d.model === 'f1') return { limit: 0.42, lift: 0.96, floats: true, drag: 1.05, push: 7.6 };
+  if (d.style === 'bike') return { limit: 0.46, lift: 0.4, floats: false, drag: 0.8, push: 7 };
+  if (d.style === 'auto') return { limit: 0.5, lift: 0.93, floats: true, aft: 0.3, drag: 0.9, push: 7 };
   const s = d.shape, tall = 0.42 + 0.28 * d.height;
   const limit = s ? Math.min(tall, s.belt - 0.08, s.noseH + 0.06) : tall * 0.92;
-  if (d.armour) return { limit, lift: 0.7, floats: false, drag: 0.6, push: 4.4 };
-  return { limit, lift: 0.975, floats: true, drag: d.style === 'suv' ? 0.85 : 1, push: d.style === 'suv' ? 4.5 : 4.2 };
+  if (d.armour) return { limit, lift: 0.7, floats: false, drag: 0.6, push: 7 };
+  return { limit, lift: 0.975, floats: true, drag: d.style === 'suv' ? 0.85 : 1, push: 7.4 };
 }
 
-/** What the car is doing, for the water: velocity (m/s, world), heading, turning rate (rad/s, + left), front wheels (rad, + left), drive −1..1, and the current. */
+/** From here (m/s through the water) it starts to climb onto its own bow wave, and by here it skims. */
+const PLANE = [3.5, 9];
+/** The share of the drag that is left behind up there, and how much higher it rides (m). */
+const SKIM = 0.66, RISE = 0.2;
+/** How hard its flanks hold against sliding sideways (1/s): little enough to drift, enough to carve. */
+const FLANK = 0.8;
+
+/** What the car is doing, for the water: velocity (m/s, world), heading, turning rate (rad/s, + left), front wheels (rad, + left), drive −1..1 (more with nitro), and the current. */
 export interface Motion {
   vx: number;
   vz: number;
@@ -71,6 +78,8 @@ export class Afloat {
   spin = 0;
   front = 0;
   rear = 0;
+  /** 0 ploughing through the water .. 1 skimming over it. */
+  plane = 0;
   /** Wet brakes 0..1. */
   soaked = 0;
   spec!: Wade;
@@ -106,7 +115,7 @@ export class Afloat {
 
   /** Dry, or somewhere else altogether. */
   clear() {
-    this.y = this.pitch = this.roll = this.vy = this.vp = this.vr = this.adrift = this.lag = this.was = 0;
+    this.y = this.pitch = this.roll = this.vy = this.vp = this.vr = this.adrift = this.lag = this.was = this.plane = 0;
     this.ax = this.az = this.spin = this.front = this.rear = 0;
   }
 
@@ -130,6 +139,9 @@ export class Afloat {
     const rx = m.vx - m.ux, rz = m.vz - m.uz, along = rx * m.sy + rz * m.cy, over = Math.hypot(rx, rz), v = Math.hypot(m.vx, m.vz);
     this.t += dt;
     const t = this.t, wet = clamp(this.y / 0.25, 0, 1);
+    // Fast enough, it climbs out onto the surface: less of it to drag along, and the faster for it.
+    const fast = clamp((Math.abs(along) - PLANE[0]) / (PLANE[1] - PLANE[0]), 0, 1) * clamp(this.y / 0.2, 0, 1);
+    this.plane += (fast * fast * (3 - 2 * fast) - this.plane) * Math.min(1, dt * 3);
     // Its own waves: the bow wave lifts the leading end, and when it slows down they catch up with it from behind.
     this.lag += (over - this.lag) * Math.min(1, dt * 0.9);
     const bow = Math.min(0.1, over * 0.014) * Math.sign(along), chop = 0.012 + Math.min(0.03, over * 0.006), late = clamp((this.lag - over) * 0.03, 0, 0.09);
@@ -138,7 +150,7 @@ export class Afloat {
     const floats = w.floats, soft = (G * w.lift) / (rest - keel);
     for (let i = 0; i < 4; i++) {
       const e = i < 2 ? 1 : -1, s = i & 1 ? 1 : -1, c = this.y + this.pitch * arm * e + this.roll * side * s, cv = this.vy + this.vp * arm * e + this.vr * side * s;
-      const wave = wet * (bow * e + chop * Math.sin(t * (3.1 + over * 0.25) + e * 1.3 + s * 0.8) + late * Math.sin(t * 4 - e) * (e < 0 ? 1 : 0.5) + 0.01 * Math.sin(t * 1.7 + s));
+      const wave = wet * (bow * e + chop * Math.sin(t * (3.1 + over * 0.25) + e * 1.3 + s * 0.8) + late * Math.sin(t * 4 - e) * (e < 0 ? 1 : 0.5) + 0.01 * Math.sin(t * 1.7 + s)) + RISE * this.plane;
       const u = c + wave * (floats ? 1 : 0.3);
       let up = clamp((u - keel) * soft, 0, 3 * G);
       const share = Math.min(up / G, w.lift);
@@ -191,9 +203,9 @@ export class Afloat {
     this.soaked = this.y > this.wheel * 0.6 ? 1 : Math.max(0, this.soaked - dt * (0.16 + Math.min(0.2, v * 0.012)));
 
     // Drag against the water, not the ground: that is what carries it downstream.
-    const h = clamp(this.y / rest, 0, 1.1), a = Math.min(15, w.drag * h * (0.5 * over + 0.05 * over * over));
+    const h = clamp(this.y / rest, 0, 1.1), a = Math.min(15, w.drag * h * (0.5 * over + 0.05 * over * over)) * (1 - SKIM * this.plane);
     // Water it has to throw aside on the way in.
-    const slam = clamp((h - this.was) / dt, 0, 4) * 0.3 * w.drag;
+    const slam = clamp((h - this.was) / dt, 0, 4) * 0.3 * w.drag * (1 - 0.6 * clamp((v - 10) / 12, 0, 1));
     this.was = h;
     this.ax = over > 1e-3 ? (-rx / over) * a - m.vx * slam : 0;
     this.az = over > 1e-3 ? (-rz / over) * a - m.vz * slam : 0;
@@ -201,6 +213,10 @@ export class Afloat {
     const wash = this.adrift * h, paddle = m.drive * w.push * w.drag * wash;
     this.ax += m.sy * paddle;
     this.az += m.cy * paddle;
+    // (Its long sides are harder to push through than its nose.)
+    const slip = (rx * m.cy - rz * m.sy) * FLANK * wash;
+    this.ax -= m.cy * slip;
+    this.az += m.sy * slip;
     const helm = Math.tan(clamp(m.steer, -0.7, 0.7)) * (along * 0.16 + m.drive * 0.28);
     this.spin = wash * 4 * (helm - m.yaw);
     this.front = G * front * 0.5;

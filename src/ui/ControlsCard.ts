@@ -10,6 +10,8 @@ interface Row {
   pad?: Pad[];
   /** Fixed keys (not remappable), shown as written. */
   fixed?: string[];
+  /** Only in the city, or only in a circuit race. */
+  where?: 'city' | 'race';
 }
 
 /** Controller buttons (standard mapping, Xbox names). */
@@ -27,24 +29,21 @@ const GROUPS: { title: string; rows: Row[] }[] = [
     ],
   },
   {
-    title: 'Gears',
-    rows: [
-      { label: 'Gear down / up', keys: ['shiftDown', 'shiftUp'], pad: ['LB', 'RB'] },
-      { label: 'Manual / auto', keys: ['toggleManual'], pad: ['DOWN'] },
-    ],
-  },
-  {
     title: 'More',
     rows: [
       { label: 'Camera', keys: ['camera'], pad: ['X'] },
       { label: 'Look back', keys: ['lookBack'], pad: ['R3'] },
+      { label: 'Stop at the pits (races)', keys: [], fixed: ['P'], pad: ['RB'], where: 'race' },
+      { label: 'Race mirror on / off', keys: ['mirror'], pad: ['DOWN'], where: 'race' },
+      { label: 'Tyres for the pit stop', keys: [], fixed: ['Q', 'E'], pad: ['LEFT', 'RIGHT'], where: 'race' },
+      { label: 'Repair at the stop', keys: [], fixed: ['K'], pad: ['UP'], where: 'race' },
       { label: 'Horn', keys: ['horn'], pad: ['L3'] },
       { label: 'Reset car', keys: ['reset'], pad: ['Y'] },
-      { label: 'Repair (hold)', keys: [], fixed: ['K'], pad: ['RIGHT'] },
-      { label: 'Fire (gun truck)', keys: [], fixed: ['LMB', 'X'], pad: ['RB'] },
-      { label: 'Map & fast travel', keys: ['map'], pad: ['VIEW'] },
-      { label: 'Garage', keys: ['garage'], pad: ['LEFT'] },
-      { label: 'Event / metro', keys: ['interact'], pad: ['UP'] },
+      { label: 'Repair (hold)', keys: [], fixed: ['K'], pad: ['RIGHT'], where: 'city' },
+      { label: 'Fire (gun truck)', keys: [], fixed: ['LMB', 'X'], pad: ['RB'], where: 'city' },
+      { label: 'Map & fast travel', keys: ['map'], pad: ['VIEW'], where: 'city' },
+      { label: 'Garage', keys: ['garage'], pad: ['LEFT'], where: 'city' },
+      { label: 'Event / metro', keys: ['interact'], pad: ['UP'], where: 'city' },
       { label: 'Pause menu', keys: ['pause'], pad: ['MENU'] },
     ],
   },
@@ -76,6 +75,7 @@ export class ControlsCard {
   private body: HTMLDivElement;
   private shown = false;
   private pad: boolean | null = null;
+  private race = false;
   private padName: string | null = null;
   private bindings: Record<Binding, string[]> | null = null;
 
@@ -115,7 +115,9 @@ export class ControlsCard {
    * `driving` is false while a menu or the garage is open (the card is hidden there by CSS).
    */
   update(_dt: number, _driving: boolean, pad: boolean, _metres: number, padName: string | null = null) {
-    if (padName !== this.padName || pad !== this.pad) {
+    const race = document.body.classList.contains('at-circuit');
+    if (padName !== this.padName || pad !== this.pad || race !== this.race) {
+      this.race = race;
       this.padName = padName;
       this.pad = pad;
       this.render();
@@ -131,6 +133,7 @@ export class ControlsCard {
     for (const g of GROUPS) {
       const items: Node[] = [];
       for (const r of g.rows) {
+        if (r.where && r.where !== (this.race ? 'race' : 'city')) continue;
         let how: Node[];
         if (pad) {
           if (!r.pad) continue;

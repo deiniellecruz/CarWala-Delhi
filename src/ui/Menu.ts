@@ -7,13 +7,29 @@ import { BOT_LEVELS, BOT_LEVEL_IDS, rivalCount, type BotLevel } from '../game/Ra
 import { eventPreview } from './EventPreview';
 import { carById, carClass } from '../cars/catalog';
 import type { Quality, Settings } from '../game/Save';
+import type { Net } from '../net/Net';
 import { WEATHER_KINDS, WEATHER_LABELS } from '../env/Environment';
 import { BINDING_LABELS, readPad, type Action, type Control } from '../input/Input';
 import { icon, type Garage } from './Garage';
 import { arrowNav, h, keepScroll, keyName, padNav, rupees } from './dom';
 import { dataResourcesRow, titleResourcesCard } from './ResourcesCard';
 
-type Screen = 'title' | 'pause' | 'events' | 'settings' | 'controls' | 'data' | 'online' | null;
+type Screen = 'title' | 'pause' | 'events' | 'settings' | 'controls' | 'data' | 'online' | 'race' | null;
+/** How "Circuit race" opens: against bots alone, or online (a new room, a friend's code, whoever is racing). */
+export type RaceTarget = 'solo' | { create: true } | { code: string } | { quick: true };
+/** The circuit race's screens (src/race/ui, loaded when first opened) as the menu shows them. */
+export interface RaceScreens {
+  /** Its current screen: the chooser, the lobby, the vehicle, the results. */
+  render(): HTMLElement;
+  /** Esc, B or the X: one level back. */
+  back(): void;
+  /** Rows of the pause menu while a race is on; null when there is none. */
+  pauseRows(): { k: string; label: string; sub: string; run: () => void; cls?: string }[] | null;
+  /** LB / RB and Y on its current screen. */
+  tab(d: -1 | 1): void;
+  alt(): void;
+  frame(dt: number): void;
+}
 type Size = 'sm' | 'md' | 'lg';
 
 /**
@@ -51,6 +67,11 @@ export class Menu {
   /** Extra pause-menu entries (multiplayer adds "Online"). */
   extra: { label: string; run: () => void }[] = [];
   onlinePanel: (() => HTMLElement) | null = null;
+  /** The game server's connection (set by setup; null: none in this build). */
+  net: Net | null = null;
+  /** Circuit racing, once it has been opened. */
+  race: RaceScreens | null = null;
+  private raceLoading: Promise<{ openRace(game: Game, menu: Menu, garage: Garage, target?: RaceTarget): void }> | null = null;
 
   constructor(private game: Game, private prog: Progression, private garage: Garage) {
     this.el = h('div.menu.hidden');
@@ -94,7 +115,7 @@ export class Menu {
     addEventListener('keydown', (e: KeyboardEvent) => {
       if (this.screen && !this.garage.open && !this.rebinding) arrowNav(e, this.el);
     });
-    game.hooks.frame.push((dt: number) => this.frame(dt));
+    game.hooks.always.push((dt: number) => this.frame(dt));
     // Enter on a race's start line: the Events screen, on that race.
     prog.openEvent = (id) => {
       this.evArea = 'all';
@@ -119,6 +140,19 @@ export class Menu {
     return this.screen !== null || this.garage.open;
   }
 
+  /**
+   * Circuit race. Straight into the lobby when alone or when a target is given; with a game server
+   * there, a chooser first (alone or online). Its code loads now, not with the game.
+   */
+  openRace(target?: RaceTarget) {
+    this.raceLoading ??= import('../race/ui/index');
+    void this.raceLoading.then((m) => m.openRace(this.game, this, this.garage, target ?? (this.onOnline ? undefined : 'solo'))).catch((e) => {
+      this.raceLoading = null;
+      console.warn(e);
+      this.game.hud.toast('Circuit racing couldn’t load. Check your connection and try again.', 3.5);
+    });
+  }
+
   show(s: Screen) {
     if (s === 'title' || s === 'pause') this.home = s;
     const changed = s !== this.screen;
@@ -140,6 +174,7 @@ export class Menu {
     if (this.garage.open) this.garage.back();
     else if (this.screen === 'title') return;
     else if (this.screen === 'pause') this.show(null);
+    else if (this.screen === 'race' && this.race) this.race.back();
     else if (this.screen) this.show(this.fromRoad ? null : this.home);
   }
 
@@ -167,7 +202,23 @@ export class Menu {
     if (this.screen === 'title' && a.interact && !this.el.contains(document.activeElement) && !this.game.input.usingGamepad) this.show(null);
     // Waiting for a key: B calls it off (a controller has no keys to press).
     if (this.rebinding && readPad()?.buttons[1]?.pressed) this.stopRebinding();
-    if (this.screen && !this.garage.open && !this.rebinding) padNav.poll(dt, this.el, { back: () => this.escape() });
+    if (this.screen && !this.garage.open && !this.rebinding) padNav.poll(dt, this.el, this.screen === 'race' && this.race ? this.racePad : this.pad);
+    if (this.race) this.race.frame(dt);
+  }
+
+  private readonly pad = { back: () => this.escape() };
+  private readonly racePad = { back: () => this.escape(), tab: (d: -1 | 1) => this.race?.tab(d), alt: () => this.race?.alt() };
+
+  /** Whether the menus were opened from the title (or from the road). */
+  get atTitle() {
+    return this.home === 'title';
+  }
+
+  /** Draws the race's screen again (`fresh`: it is another one, so it comes in and takes focus). */
+  redrawRace(fresh = false, focus: string | null = null) {
+    if (this.screen !== 'race') return;
+    if (fresh) padNav.reset();
+    this.render(fresh ? undefined : focus);
   }
 
   /**
@@ -180,7 +231,7 @@ export class Menu {
     const keep = focus === undefined ? null : focus ?? (document.activeElement as HTMLElement | null)?.dataset?.k ?? null;
     const panel =
       s === 'title' ? this.title() : s === 'pause' ? this.pause() : s === 'events' ? this.events() : s === 'settings' ? this.settingsScreen()
-      : s === 'controls' ? this.controls() : s === 'data' ? this.dataScreen() : s === 'online' && this.onlinePanel ? this.onlinePanel() : h('div');
+      : s === 'controls' ? this.controls() : s === 'data' ? this.dataScreen() : s === 'online' && this.onlinePanel ? this.onlinePanel() : s === 'race' && this.race ? this.race.render() : h('div');
     // The same screen drawn again (a setting changed): it stays scrolled where it was.
     // (And it is already there: it doesn't come in again, nor do its routes draw themselves again.)
     if (focus !== undefined) for (const el of [panel, ...panel.querySelectorAll('.ev-layout')]) el.classList.add('still');
@@ -193,7 +244,7 @@ export class Menu {
   }
 
   /** The panel every sub-screen uses. */
-  private panel(size: Size, cls: string, title: string, sub: string | null, body: Node[], foot: Node[] = []) {
+  panel(size: Size, cls: string, title: string, sub: string | null, body: Node[], foot: Node[] = []) {
     const close = () => this.escape();
     return h(`div.ui-panel.${size}${cls}`, { role: 'dialog', ariaLabel: title },
       h('header.ui-head', {},
@@ -239,6 +290,7 @@ export class Menu {
       h('div.title-car', {}, h('span', { className: `class-badge cls-${carClass(car)}` }, carClass(car)), h('span', {}, car.name)),
       h('div.title-tiles', {},
         tile('.tile-drive', fresh ? 'Free roam' : 'Continue', 'Drive', this.area.name, () => this.drive()),
+        tile('.tile-race', 'Buddh circuit', 'Circuit race', 'Up to 10 drivers · tyres, pit stops, rain', () => this.openRace()),
         tile('', 'Career', 'Events', done ? `${done} cleared · races, sprints, deliveries` : 'Races, sprints, deliveries', () => this.show('events')),
         tile('', 'Showroom', 'Garage', `${cars} cars · upgrade · style · repair`, () => this.openGarage()),
         tile('.tile-small', 'Options', 'Settings', 'Sound · graphics · controls', () => this.show('settings')),
@@ -271,6 +323,8 @@ export class Menu {
 
   private pause() {
     const d = this.game.save.data;
+    const race = this.race?.pauseRows();
+    if (race) return this.racePause(race);
     const run = this.prog.active && this.prog.state !== 'done';
     const row = (k: string, label: string, sub: string, onclick: () => void, cls = '') =>
       h(`button.ui-row${cls}`, { onclick, 'data-k': k, ...(k === 'resume' ? { 'data-autofocus': '' } : {}) }, h('b', {}, label), h('small', {}, sub));
@@ -282,6 +336,7 @@ export class Menu {
         // (No swapping or repairing the car halfway through an event.)
         run ? null : row('garage', 'Garage', 'Cars, upgrades, style, repair', () => this.openGarage()),
         row('events', 'Events', 'Races, sprints, deliveries', () => this.show('events')),
+        run ? null : row('race', 'Circuit race', 'Buddh circuit, up to 10 drivers', () => this.openRace()),
         ...this.extra.map((x) => row(`x:${x.label}`, x.label, x.label === 'Online' ? 'Rooms, quick play, friends' : '', x.run)),
         row('map', 'Map & fast travel', 'All of Delhi, waypoints, travel', () => { this.show(null); this.game.minimap.toggleBig(); }),
         row('settings', 'Settings', 'Graphics, sound, driving, city', () => this.show('settings')),
@@ -291,6 +346,14 @@ export class Menu {
       h('dl.ui-facts', {},
         ...([[rupees(d.coins), 'coins'], [`${(d.stats.distance / 1000).toFixed(1)} km`, 'driven'], [String(d.stats.nearMisses), 'near misses'], [String(d.stats.events), 'events'], [String(d.stats.crashes), 'crashes']] as const)
           .map(([v, l]) => h('div', {}, h('dt', {}, l), h('dd', {}, v)))),
+    ]);
+  }
+
+  /** Paused in the middle of a circuit race. */
+  private racePause(rows: NonNullable<ReturnType<RaceScreens['pauseRows']>>) {
+    return this.panel('sm', '.pause', 'Paused', 'Buddh International Circuit', [
+      h('nav.ui-rows', { ariaLabel: 'Pause menu' }, ...rows.map((r, i) =>
+        h(`button.ui-row${r.cls ?? ''}`, { onclick: r.run, 'data-k': r.k, ...(i === 0 ? { 'data-autofocus': '' } : {}) }, h('b', {}, r.label), h('small', {}, r.sub)))),
     ]);
   }
 
@@ -320,7 +383,7 @@ export class Menu {
     const g = this.game;
     const near = this.prog.list();
     const all = this.evArea === 'all' ? near : near.filter((e) => eventZone(e.id) === this.evArea);
-    const kinds: [typeof this.evKind, string][] = [['all', 'All'], ['race', 'Races'], ['timetrial', 'Time trials'], ['rush', 'Rushes'], ['delivery', 'Deliveries'], ['kidnap', 'Omni jobs']];
+    const kinds: [typeof this.evKind, string][] = [['all', 'All'], ['race', 'Races'], ['timetrial', 'Time trials'], ['rush', 'Rushes'], ['delivery', 'Deliveries'], ['kidnap', 'Omni jobs'], ['chase', 'Gang chases']];
     const fits = (e: EventDef) => this.evKind === 'all' || (this.evKind === 'race' ? RACEABLE[e.kind] : e.kind === this.evKind);
     const list = all.filter(fits);
     const sel = list.find((e) => e.id === this.evSel) ?? list[0];
@@ -453,7 +516,7 @@ export class Menu {
     const set = <K extends keyof Settings>(k: K, v: Settings[K]) => {
       s[k] = v;
       g.applySettings();
-      if (k === 'preset' || k === 'manual') g.refit();
+      if (k === 'preset') g.refit();
       g.save.touch();
       this.render(`set:${String(k)}`);
     };
@@ -502,7 +565,8 @@ export class Menu {
         h('div', {},
           h('h3.ui-group', {}, 'Driving'),
           row('Handling', select('preset', [[0, 'Arcade'], [1, 'Simulation'], [2, 'Drift']]), 'Arcade is the easiest to drive'),
-          row('Manual gearbox', toggle('manual'), 'Change gear yourself'),
+          row('Driving help in races', select('raceHelp', [['full', 'Easy'], ['brakes', 'Brakes only'], ['off', 'Off']]), 'Easy slows down for corners and helps you turn'),
+          row('Rear-view mirror in races', toggle('raceMirror'), `${this.game.input.hint('mirror') || 'A key'} switches it while racing`),
           h('h3.ui-group', {}, 'City'),
           row('Street language', select('streetTalk', [['clean', 'Clean'], ['dilli', 'Dilli (rude)'], ['gaali', 'Full gaali (18+)']]), 'What NPCs shout when you hit or cut them off'),
           row('Traffic', range('trafficDensity', 0, 1.6, 0.1, (v) => (v === 0 ? 'Off' : `${v.toFixed(1)}×`))),
@@ -527,7 +591,7 @@ export class Menu {
       ));
     return this.panel('lg', '.controls', 'Controls', this.game.input.usingTouch ? 'These keys are for a keyboard' : 'Click a key to change it', [
       h('div.key-grid', {}, ...rows),
-      h('p.ui-hint', {}, 'Controller: RT throttle · LT brake · stick steer · A handbrake · B nitro · X camera · Y reset · LB/RB gears · L3 horn · R3 look back · D-pad: ▲ start event or metro, ▼ manual gearbox, ◀ garage, ▶ repair (hold) · Menu pauses · View map. In menus the D-pad moves, A selects, B goes back. Touch controls appear on phones.'),
+      h('p.ui-hint', {}, 'Controller: RT throttle · LT brake · stick steer · A handbrake · B nitro · X camera · Y reset · L3 horn · R3 look back · D-pad: ▲ start event or metro, ▼ race mirror, ◀ garage, ▶ repair (hold) · Menu pauses · View map. In menus the D-pad moves, A selects, B goes back. Touch controls appear on phones.'),
     ], [h('button.ui-btn.ghost', { 'data-k': 'reset-keys', onclick: () => { this.settings.keys = {}; this.game.input.setBindings({}); this.game.refreshKeyHints(); this.game.save.touch(); this.render('reset-keys'); } }, 'Reset to defaults')]);
   }
 

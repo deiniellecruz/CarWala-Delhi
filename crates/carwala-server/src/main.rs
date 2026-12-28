@@ -18,11 +18,18 @@
 //! (or the host starts it early). Places earn points (10, 8, 6, 5, 4, 3, 2, 1);
 //! the others get 45 s after the first finish before they're out (DNF).
 //!
+//! Circuit races (`mode=circuit`) are rooms of another kind, with a binary protocol
+//! of their own for up to ten cars at racing speed: see `circuit`.
+//!
 //! Run: `cargo run --release -p carwala-server` (listens on :8787, data in
 //! ./server-data/). Vite proxies /api and /ws to it in development.
 
+mod board;
+mod circuit;
+mod entry;
 mod store;
 mod validate;
+mod wire;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -37,6 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use circuit::Circuit;
 use store::{Ghost, Store, clean_name};
 use tokio::sync::{Mutex, mpsc};
 
@@ -71,6 +79,9 @@ struct Player {
     /// What they're doing: "drive", "menu" or "event" (with the event's name).
     status: &'static str,
     event: String,
+    /// Takes positions packed (games from before that get them as text), and has a new one since the last tick.
+    packed: bool,
+    fresh: bool,
 }
 
 const STATUSES: [&str; 3] = ["drive", "menu", "event"];
@@ -265,14 +276,47 @@ fn new_code(rooms: &HashMap<String, Room>) -> String {
     }
 }
 
+type CircuitRoom = Arc<std::sync::Mutex<Circuit>>;
+
 struct App {
     store: Mutex<Store>,
     rooms: Mutex<HashMap<String, Room>>,
+    /// Circuit races by their code. Lock order: this table, then a room.
+    circuits: std::sync::Mutex<HashMap<String, CircuitRoom>>,
+    /// The clock of the circuit races: ms since the server started.
+    born: Instant,
+    /// How many accounts may still be made right now, and when that was worked out.
+    signups: std::sync::Mutex<(f64, Instant)>,
+    /// When each account last made a room.
+    last_room: Mutex<HashMap<u64, Instant>>,
     next_conn: AtomicU64,
     last_result: Mutex<HashMap<u64, Instant>>,
 }
 
 type Shared = Arc<App>;
+
+impl App {
+    fn new(store: Store) -> App {
+        App {
+            store: Mutex::new(store), rooms: Mutex::new(HashMap::new()), circuits: Default::default(), born: Instant::now(),
+            signups: std::sync::Mutex::new((SIGNUP_BURST, Instant::now())), last_room: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1), last_result: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn clock(&self) -> f64 {
+        self.born.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+/// A lock that a panic elsewhere doesn't spoil for everyone after it.
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// New accounts for everyone together: a burst, then so many a second. Keeps a script from filling the disk.
+const SIGNUP_BURST: f64 = 100.0;
+const SIGNUPS_PER_S: f64 = 5.0;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -303,12 +347,7 @@ async fn stop_signal() {
 async fn main() {
     let path = std::env::var("CARWALA_DATA").unwrap_or_else(|_| "server-data/db.json".into());
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8787);
-    let app: Shared = Arc::new(App {
-        store: Mutex::new(Store::load(path.into()).await),
-        rooms: Mutex::new(HashMap::new()),
-        next_conn: AtomicU64::new(1),
-        last_result: Mutex::new(HashMap::new()),
-    });
+    let app: Shared = Arc::new(App::new(Store::load(path.into()).await));
 
     // Persist every few seconds when dirty.
     {
@@ -329,6 +368,18 @@ async fn main() {
             loop {
                 iv.tick().await;
                 tick(&app).await;
+            }
+        });
+    }
+    // Circuit races have a beat of their own: a busy city room doesn't hold them up.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(Duration::from_secs_f64(1.0 / circuit::TICK_HZ));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                iv.tick().await;
+                circuit_tick(&app);
             }
         });
     }
@@ -366,6 +417,10 @@ async fn main() {
             println!("saved, bye");
         }
     };
+    // Small messages go out at once: held back to be sent together (Nagle), a car's state would arrive a round trip late.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(listener, router).with_graceful_shutdown(shutdown).await.expect("serve");
 }
 
@@ -376,6 +431,15 @@ struct RegisterReq {
 
 async fn register(State(app): State<Shared>, Json(req): Json<RegisterReq>) -> Response {
     let Some(name) = clean_name(&req.name) else { return err(StatusCode::BAD_REQUEST, "name must be 2–20 letters or digits") };
+    {
+        let mut b = lock(&app.signups);
+        b.0 = (b.0 + b.1.elapsed().as_secs_f64() * SIGNUPS_PER_S).min(SIGNUP_BURST);
+        b.1 = Instant::now();
+        if b.0 < 1.0 {
+            return err(StatusCode::TOO_MANY_REQUESTS, "too many new drivers right now, try again in a minute");
+        }
+        b.0 -= 1.0;
+    }
     let mut s = app.store.lock().await;
     let (acc, token) = s.register(name);
     Json(json!({ "id": acc.id, "name": acc.name, "token": token, "coins": s.accounts[&acc.id].coins })).into_response()
@@ -427,7 +491,7 @@ struct ResultReq {
 }
 
 async fn result(State(app): State<Shared>, h: HeaderMap, Json(req): Json<ResultReq>) -> Response {
-    let Some(token) = bearer(&h) else { return err(StatusCode::UNAUTHORIZED, "sign in first") };
+    let Some(token) = bearer(&h) else { return err(StatusCode::UNAUTHORIZED, "pick a driver name first") };
     let account = {
         let s = app.store.lock().await;
         match s.auth(&token) {
@@ -482,24 +546,51 @@ async fn rooms(State(app): State<Shared>) -> Response {
         .collect();
     let online: usize = rooms.values().map(|r| r.players.len()).sum();
     let private = rooms.values().filter(|r| r.code.is_some() && !r.players.is_empty()).count();
-    Json(json!({ "rooms": list, "online": online, "privateRooms": private })).into_response()
+    // (A list of their own: an older game wouldn't know what to do with one.)
+    let (mut racing, mut racing_private) = (0, 0);
+    let mut circuits = vec![];
+    for c in lock(&app.circuits).values() {
+        let c = lock(c);
+        racing += c.here();
+        if c.public && c.here() > 0 {
+            circuits.push(c.info());
+        } else if c.here() > 0 {
+            racing_private += 1;
+        }
+    }
+    Json(json!({ "rooms": list, "circuits": circuits, "online": online + racing, "privateRooms": private + racing_private })).into_response()
 }
 
 #[derive(Deserialize)]
 struct NewRoomReq {
+    #[serde(default)]
     zone: String,
-    /// "free" (default) or "race".
+    /// "free" (default), "race" or "circuit".
     mode: Option<String>,
+    /// Circuit races: how to set it up.
+    settings: Option<entry::Change>,
 }
 
 /// Makes a private room on a map and returns its code.
 async fn new_room(State(app): State<Shared>, h: HeaderMap, Json(req): Json<NewRoomReq>) -> Response {
-    let signed_in = match bearer(&h) {
-        Some(t) => app.store.lock().await.auth(&t).is_some(),
-        None => false,
+    let account = match bearer(&h) {
+        Some(t) => app.store.lock().await.auth(&t).map(|a| a.id),
+        None => None,
     };
-    if !signed_in {
-        return err(StatusCode::UNAUTHORIZED, "sign in first");
+    let Some(account) = account else { return err(StatusCode::UNAUTHORIZED, "pick a driver name first") };
+    {
+        let mut last = app.last_room.lock().await;
+        last.retain(|_, t| t.elapsed() < Duration::from_secs(1));
+        if last.insert(account, Instant::now()).is_some() {
+            return err(StatusCode::TOO_MANY_REQUESTS, "slow down");
+        }
+    }
+    if req.mode.as_deref() == Some("circuit") {
+        let settings = entry::Settings::default().with(&req.settings.unwrap_or_default());
+        return match new_circuit(&app, false, settings).await {
+            Some(c) => Json(json!({ "code": lock(&c).code, "zone": "buddh", "mode": "circuit" })).into_response(),
+            None => err(StatusCode::SERVICE_UNAVAILABLE, "too many rooms, try again later"),
+        };
     }
     let Some(zone) = clean_zone(&req.zone) else { return err(StatusCode::BAD_REQUEST, "unknown map") };
     let mut rooms = app.rooms.lock().await;
@@ -507,15 +598,43 @@ async fn new_room(State(app): State<Shared>, h: HeaderMap, Json(req): Json<NewRo
     if rooms.len() > 5000 {
         return err(StatusCode::SERVICE_UNAVAILABLE, "too many rooms, try again later");
     }
-    let code = new_code(&rooms);
+    let code = free_code(&app, &rooms);
     let mode = Mode::parse(req.mode.as_deref());
     rooms.insert(code.clone(), Room::new(&zone, Some(code.clone()), mode));
     Json(json!({ "code": code, "zone": zone, "mode": mode.name() })).into_response()
 }
 
+/// A code no room of either kind has.
+fn free_code(app: &App, rooms: &HashMap<String, Room>) -> String {
+    loop {
+        let c = new_code(rooms);
+        if !lock(&app.circuits).contains_key(&c) {
+            return c;
+        }
+    }
+}
+
+/// Most circuit races at once.
+const MAX_CIRCUITS: usize = 2000;
+
+async fn new_circuit(app: &App, public: bool, settings: entry::Settings) -> Option<CircuitRoom> {
+    let rooms = app.rooms.lock().await;
+    let code = free_code(app, &rooms);
+    let mut all = lock(&app.circuits);
+    if all.len() >= MAX_CIRCUITS {
+        return None;
+    }
+    let c = Arc::new(std::sync::Mutex::new(Circuit::new(code.clone(), public, settings, app.clock())));
+    all.insert(code, c.clone());
+    Some(c)
+}
+
 /// What a code leads to, before joining: its map and who is in it.
 async fn room_info(State(app): State<Shared>, Path(code): Path<String>) -> Response {
     let Some(code) = clean_code(&code) else { return err(StatusCode::BAD_REQUEST, "a room code has 5 letters and digits") };
+    if let Some(c) = lock(&app.circuits).get(&code) {
+        return Json(lock(c).info()).into_response();
+    }
     let rooms = app.rooms.lock().await;
     match rooms.get(&code) {
         Some(r) => Json(json!({
@@ -534,20 +653,29 @@ struct WsQuery {
     code: Option<String>,
     /// ...or the map whose public room to join (quick play).
     zone: Option<String>,
-    /// With `zone`: "free" (default) or "race".
+    /// With `zone`: "free" (default) or "race". "circuit": a circuit race, by code or (without one) any public one.
     mode: Option<String>,
+    /// Circuit races: the client's protocol number, and proof of being the same page after a lost connection.
+    v: Option<u32>,
+    key: Option<String>,
+    /// City rooms: "1" to get positions packed (see `wire::city_states`).
+    bin: Option<String>,
 }
 
 async fn ws(State(app): State<Shared>, Query(q): Query<WsQuery>, upgrade: WebSocketUpgrade) -> Response {
     let acc = app.store.lock().await.auth(&q.token).cloned();
     let Some(acc) = acc else { return err(StatusCode::UNAUTHORIZED, "unknown token") };
+    if q.mode.as_deref() == Some("circuit") {
+        return upgrade.max_message_size(8 * 1024).max_write_buffer_size(256 * 1024).on_upgrade(move |socket| circuit_session(app, socket, acc, q));
+    }
+    let packed = q.bin.as_deref() == Some("1");
     let want = match (q.code.as_deref().map(clean_code), q.zone.as_deref().and_then(clean_zone)) {
         (Some(Some(code)), _) => Join::Code(code),
         (Some(None), _) => Join::Bad,
         (None, Some(zone)) => Join::Public(zone, Mode::parse(q.mode.as_deref())),
         (None, None) => Join::Public("starter".into(), Mode::Free),
     };
-    upgrade.max_message_size(64 * 1024).on_upgrade(move |socket| session(app, socket, acc, want))
+    upgrade.max_message_size(16 * 1024).on_upgrade(move |socket| session(app, socket, acc, want, packed))
 }
 
 enum Join {
@@ -604,7 +732,7 @@ async fn broadcast(app: &App, room: &str, v: serde_json::Value, except: Option<u
     }
 }
 
-async fn session(app: Shared, socket: WebSocket, acc: store::Account, want: Join) {
+async fn session(app: Shared, socket: WebSocket, acc: store::Account, want: Join, packed: bool) {
     let conn = app.next_conn.fetch_add(1, Ordering::Relaxed);
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
@@ -673,7 +801,7 @@ async fn session(app: Shared, socket: WebSocket, acc: store::Account, want: Join
         r.players.insert(conn, Player {
             account: acc.id, name: acc.name.clone(), car: "chhotu".into(), color: 0xd9d4c7, tx: tx.clone(),
             pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], speed: 0.0, last: Instant::now(), strikes: 0, has_pos: false, stamp: 0.0,
-            status: "drive", event: String::new(),
+            status: "drive", event: String::new(), packed, fresh: false,
         });
     }
     broadcast(&app, &room, json!({ "t": "join", "id": conn, "name": acc.name, "car": "chhotu", "color": 0xd9d4c7 }), Some(conn)).await;
@@ -713,6 +841,7 @@ async fn session(app: Shared, socket: WebSocket, acc: store::Account, want: Join
                 pl.stamp = if c.is_finite() { c } else { 0.0 };
                 pl.last = Instant::now();
                 pl.has_pos = true;
+                pl.fresh = true;
                 if changed && car.len() <= 20 {
                     pl.car = car.clone();
                     pl.color = color;
@@ -886,6 +1015,132 @@ async fn session(app: Shared, socket: WebSocket, acc: store::Account, want: Join
     writer.abort();
 }
 
+/// A place in a circuit race: the room with this code, or the best public one (made if there is none).
+async fn find_circuit(app: &App, q: &WsQuery) -> Result<CircuitRoom, &'static str> {
+    if q.v != Some(wire::PROTOCOL) {
+        return Err("This room runs another version of the game. Reload the page.");
+    }
+    if let Some(code) = &q.code {
+        let code = clean_code(code).ok_or("A room code has 5 letters and digits.")?;
+        return lock(&app.circuits).get(&code).cloned().ok_or("No room with that code. It may have closed.");
+    }
+    let best = {
+        let all = lock(&app.circuits);
+        // A lobby before a race that is on (that one can be watched), the fuller the better.
+        all.values()
+            .filter_map(|c| {
+                let r = lock(c);
+                (r.public && r.room_left() > 0).then(|| ((r.phase == circuit::Phase::Lobby, r.members.len()), c.clone()))
+            })
+            .max_by_key(|(k, _)| *k)
+            .map(|(_, c)| c)
+    };
+    match best {
+        Some(c) => Ok(c),
+        None => new_circuit(app, true, entry::Settings::default()).await.ok_or("The server is full. Try again later."),
+    }
+}
+
+async fn circuit_session(app: Shared, socket: WebSocket, acc: store::Account, q: WsQuery) {
+    let (mut sink, mut stream) = socket.split();
+    let frame = Arc::new(circuit::Latest::default());
+    let (tx, mut rx) = mpsc::channel::<Message>(256);
+    let joined = match find_circuit(&app, &q).await {
+        Err(why) => Err(why),
+        Ok(room) => {
+            // (With the table locked, so that the room can't be cleared away in between.)
+            let _all = lock(&app.circuits);
+            let id = app.next_conn.fetch_add(1, Ordering::Relaxed);
+            let out = circuit::Outbox { tx: tx.clone(), frame: frame.clone() };
+            let j = lock(&room).join(acc.id, &acc.name, q.key.as_deref(), id, out, app.clock());
+            match j {
+                circuit::Joined::In { id, conn } => Ok((room, id, conn)),
+                circuit::Joined::Full => Err("That room is full (10 drivers)."),
+            }
+        }
+    };
+    drop(tx);
+    let (room, id, conn) = match joined {
+        Ok(j) => j,
+        Err(why) => {
+            let _ = sink.send(Message::Text(json!({ "t": "closed", "msg": why }).to_string().into())).await;
+            let _ = sink.close().await;
+            return;
+        }
+    };
+    // One writer: what must arrive goes first, then the newest frame (never an older one).
+    let news = frame.clone();
+    let mut writer = tokio::spawn(async move {
+        let mut ping = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            let m = tokio::select! {
+                biased;
+                m = rx.recv() => match m { Some(m) => m, None => break },
+                _ = news.wake.notified() => match news.take() { Some(b) => Message::Binary(b), None => continue },
+                // The browser answers these by itself, also when the page is hidden and its timers sleep.
+                _ = ping.tick() => Message::Ping(Default::default()),
+            };
+            if sink.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    loop {
+        let msg = tokio::select! {
+            m = stream.next() => m,
+            _ = frame.gone.notified() => break,
+        };
+        let Some(Ok(msg)) = msg else { break };
+        let bytes = match &msg {
+            Message::Text(t) => t.len(),
+            Message::Binary(b) => b.len(),
+            Message::Close(_) => break,
+            _ => 0,
+        };
+        // (Read before the room is locked: rubbish costs nobody else any time.)
+        let text = if let Message::Text(t) = &msg { serde_json::from_str::<circuit::Say>(t).ok() } else { None };
+        let data = if let Message::Binary(b) = &msg { wire::read(b) } else { None };
+        let now = app.clock();
+        let mut r = lock(&room);
+        if bytes == 0 {
+            r.alive(id, now);
+            continue;
+        }
+        match r.allow(id, bytes, now) {
+            Err(()) => break,
+            Ok(false) => continue,
+            Ok(true) => {}
+        }
+        if let Some(d) = data {
+            r.data(id, d, now);
+        } else if text.is_some_and(|m| !r.say(id, m, now)) {
+            break;
+        }
+    }
+    lock(&room).drop_conn(id, conn, app.clock());
+    // The queue closes with the room's end of it; a socket that takes nothing any more is cut off.
+    if tokio::time::timeout(Duration::from_secs(2), &mut writer).await.is_err() {
+        writer.abort();
+    }
+}
+
+/// Moves every circuit race on, and clears away the empty ones.
+fn circuit_tick(app: &App) {
+    let rooms: Vec<CircuitRoom> = lock(&app.circuits).values().cloned().collect();
+    let mut done = false;
+    for r in &rooms {
+        done |= !lock(r).step(app.clock(), EMPTY_ROOM_TTL.as_secs_f64() * 1000.0);
+    }
+    if done {
+        let now = app.clock();
+        lock(&app.circuits).retain(|_, r| {
+            let r = lock(r);
+            !r.members.is_empty() || (!r.public && r.empty_since.is_none_or(|t| now - t < EMPTY_ROOM_TTL.as_secs_f64() * 1000.0))
+        });
+    }
+}
+
 /// Sends every room its players' latest states.
 async fn tick(app: &App) {
     let mut rooms = app.rooms.lock().await;
@@ -899,24 +1154,43 @@ async fn tick(app: &App) {
             }
         }
     }
-    for r in rooms.values() {
-        if r.players.len() < 2 {
-            continue;
+    for r in rooms.values_mut() {
+        if r.players.len() >= 2 {
+            send_states(r);
         }
-        let states: Vec<_> = r
-            .players
-            .iter()
-            .filter(|(_, p)| p.has_pos && p.last.elapsed() < Duration::from_secs(5))
-            .map(|(id, p)| {
-                let r2 = |v: f32| (v * 100.0).round() / 100.0;
-                let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
-                json!([id, r2(p.pos[0]), r2(p.pos[1]), r2(p.pos[2]), r4(p.quat[0]), r4(p.quat[1]), r4(p.quat[2]), r4(p.quat[3]), r2(p.speed), p.stamp.round()])
-            })
-            .collect();
-        let text = json!({ "t": "states", "s": states, "ts": now_ms() }).to_string();
-        for p in r.players.values() {
-            let _ = p.tx.send(Message::Text(text.clone().into()));
+        for p in r.players.values_mut() {
+            p.fresh = false;
         }
+    }
+}
+
+/// Everyone's latest place: packed and only when it is new, or as text for older games.
+fn send_states(r: &Room) {
+    if r.players.values().any(|p| p.packed) {
+        let fresh: Vec<_> = r.players.iter().filter(|(_, p)| p.fresh).map(|(id, p)| (*id, p.pos, p.quat, p.speed, p.stamp)).collect();
+        if !fresh.is_empty() {
+            let b = axum::body::Bytes::from(wire::city_states(&fresh));
+            for p in r.players.values().filter(|p| p.packed) {
+                let _ = p.tx.send(Message::Binary(b.clone()));
+            }
+        }
+    }
+    if r.players.values().all(|p| p.packed) {
+        return;
+    }
+    let states: Vec<_> = r
+        .players
+        .iter()
+        .filter(|(_, p)| p.has_pos && p.last.elapsed() < Duration::from_secs(5))
+        .map(|(id, p)| {
+            let r2 = |v: f32| (v * 100.0).round() / 100.0;
+            let r4 = |v: f32| (v * 10000.0).round() / 10000.0;
+            json!([id, r2(p.pos[0]), r2(p.pos[1]), r2(p.pos[2]), r4(p.quat[0]), r4(p.quat[1]), r4(p.quat[2]), r4(p.quat[3]), r2(p.speed), p.stamp.round()])
+        })
+        .collect();
+    let text = json!({ "t": "states", "s": states, "ts": now_ms() }).to_string();
+    for p in r.players.values().filter(|p| !p.packed) {
+        let _ = p.tx.send(Message::Text(text.clone().into()));
     }
 }
 
@@ -957,7 +1231,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         Player {
             account: 0, name: name.into(), car: "chhotu".into(), color: 0, tx, pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0],
-            speed: 0.0, last: Instant::now(), strikes: 0, has_pos: false, stamp: 0.0, status: "drive", event: String::new(),
+            speed: 0.0, last: Instant::now(), strikes: 0, has_pos: false, stamp: 0.0, status: "drive", event: String::new(), packed: false, fresh: false,
         }
     }
 
@@ -1045,12 +1319,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_private_rooms_wait_then_go() {
-        let app = App {
-            store: Mutex::new(Store::default()),
-            rooms: Mutex::new(HashMap::new()),
-            next_conn: AtomicU64::new(1),
-            last_result: Mutex::new(HashMap::new()),
-        };
+        let app = App::new(Store::default());
         {
             let mut rooms = app.rooms.lock().await;
             rooms.insert("FRESH".into(), Room::new("starter", Some("FRESH".into()), Mode::Free));

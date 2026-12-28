@@ -565,7 +565,7 @@ export function paintMaterial(color: number, finish: Finish): PaintMaterial {
 }
 
 export function setFinish(m: THREE.MeshPhysicalMaterial, finish: Finish) {
-  const u = (m as Partial<PaintMaterial>).carUniforms;
+  const u = (m as Partial<PaintMaterial>).carUniforms, layers = () => [m.metalness > 0, m.clearcoat > 0, m.iridescence > 0].join(), had = layers();
   m.metalness = 0.0;
   m.roughness = 0.32;
   m.clearcoat = 1;
@@ -601,7 +601,8 @@ export function setFinish(m: THREE.MeshPhysicalMaterial, finish: Finish) {
       break;
   }
   if (u) u.flake.value = flake;
-  m.needsUpdate = true;
+  // (Another colour or shine is only numbers. A layer more or less is another shader.)
+  if (layers() !== had) m.needsUpdate = true;
 }
 
 export interface BuiltCar {
@@ -673,6 +674,7 @@ let blobTex: THREE.Texture | null = null;
 export function buildCar(def: CarDef, look: CarLook, mounts: [number, number, number][], wheelRadius: number, suspRest: number): BuiltCar {
   // Hand-built models (F1 car, gun truck) in src/cars/models.
   const car = buildModel(def, look, mounts, wheelRadius, suspRest) ?? compactCar(buildParts(def, look, mounts, wheelRadius, suspRest));
+  car.root.userData.def = def;
   // The underglow's pool of light lies on the road, not on the body.
   groundGlow(car, mounts, wheelRadius, suspRest);
   return car;

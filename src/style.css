@@ -39,6 +39,9 @@ body.cursor-idle #game { cursor: none; }
   width: 100vw;
   height: 100vh;
 }
+/* On the way somewhere by fast travel: the streets change behind it. */
+#game { transition: opacity 0.16s; }
+#game.away { opacity: 0; }
 
 /* The loading splash is styled inline in index.html so it paints before the scripts load. */
 
@@ -365,8 +368,8 @@ body.cursor-idle #game { cursor: none; }
   z-index: 5;
 }
 
-/* ---------- Gear controls (right side, above the speedometer) ---------- */
-.gearbox {
+/* ---------- Buttons (right side, above the speedometer) ---------- */
+.hud-buttons {
   position: fixed;
   right: 24px;
   bottom: 128px;
@@ -377,7 +380,7 @@ body.cursor-idle #game { cursor: none; }
   z-index: 4;
 }
 
-.gearbox button {
+.hud-buttons button {
   display: grid;
   grid-template-columns: 34px 1fr auto;
   align-items: center;
@@ -392,18 +395,16 @@ body.cursor-idle #game { cursor: none; }
   cursor: pointer;
 }
 
-.gearbox button:hover { border-color: rgba(245, 197, 66, 0.7); }
-.gearbox button:active { background: rgba(245, 197, 66, 0.25); }
+.hud-buttons button:hover { border-color: rgba(245, 197, 66, 0.7); }
+.hud-buttons button:active { background: rgba(245, 197, 66, 0.25); }
 
-.gearbox b {
+.hud-buttons b {
   font-size: 13px;
   color: #f5c542;
   text-align: center;
 }
 
-.gearbox .gb-mode { font-size: 10px; letter-spacing: 0.04em; }
-
-.gearbox kbd {
+.hud-buttons kbd {
   min-width: 18px;
   padding: 1px 5px;
   font: 700 11px ui-monospace, monospace;
@@ -413,9 +414,6 @@ body.cursor-idle #game { cursor: none; }
   border-radius: 4px;
 }
 
-/* An automatic changes gear by itself: only the switch to manual shows (E and Q still work). */
-.gearbox:not(.manual) button[data-g='up'],
-.gearbox:not(.manual) button[data-g='down'] { display: none; }
 
 
 /* ---------- Coins and bonuses ---------- */
@@ -616,7 +614,7 @@ body.in-menu .minimap,
 body.in-menu .help,
 body.in-menu .clock,
 body.in-menu .hud,
-body.in-menu .gearbox,
+body.in-menu .hud-buttons,
 body.in-menu .event-hud,
 body.in-menu .event-prompt,
 body.in-menu .touch,
@@ -958,8 +956,7 @@ body.in-menu .controls-card { display: none; }
 .controls-card .cc-foot { margin-top: 6px; font-size: 11px; }
 
 /* Gear/map buttons: controller labels look like pad buttons. */
-.gearbox.pad kbd { background: #2a303b; color: #fff; border: 1px solid rgba(255, 255, 255, 0.25); }
-.gearbox button[data-g='map'] { margin-top: 4px; }
+.hud-buttons.pad kbd { background: #2a303b; color: #fff; border: 1px solid rgba(255, 255, 255, 0.25); }
 
 /* Area name on entering a neighbourhood: retro neon, bottom right */
 .area-title {
@@ -1285,7 +1282,7 @@ body.in-menu:not(.in-garage) .toast { display: none; }
 
 
 /* Garage button: an icon the size of the other glyphs */
-.gearbox button b svg { display: block; width: 1em; height: 1em; margin: auto; }
+.hud-buttons button b svg { display: block; width: 1em; height: 1em; margin: auto; }
 
 /* --- Session modes: free roam / race picker and the race lobby --- */
 .online .ol-tag.mode.free { color: #0b0d12; background: #3fd0c9; }
@@ -1944,7 +1941,7 @@ body.pad-nav .ui-prompts { display: flex; }
   text-transform: uppercase;
   text-shadow: 0 1px 9px rgba(0, 0, 0, 0.55);
 }
-.title-tiles { grid-row: 4; display: grid; grid-template-columns: 1.5fr 1fr 1fr 0.8fr; gap: 16px; }
+.title-tiles { grid-row: 4; display: grid; grid-template-columns: 1.4fr 1.25fr 1fr 1fr 0.8fr; gap: 16px; }
 .menu .tile {
   display: flex;
   flex-direction: column;
@@ -2049,6 +2046,7 @@ body.pad-nav .title-hint { display: none; }
   .title-wallet, .title-online { padding: 6px 14px; }
   .wallet-coins { font-size: 18px; }
   .title-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tile-drive { grid-column: 1 / -1; }
   .menu .tile { min-height: 84px; padding: 12px 14px; }
   .tile-label { font-size: 24px; }
   .tile-drive .tile-label { font-size: 30px; }

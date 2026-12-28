@@ -8,6 +8,7 @@ import { realCar } from '../city/meshes';
 /** Beyond this from the camera (m) the simple body takes over; it goes back a little nearer, so it never flickers. */
 const OUT = 30, IN = 26;
 const cache = new Map<string, NonNullable<ReturnType<typeof realCar>>>();
+const _p = new THREE.Vector3();
 const paintMat = () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.15 });
 const fixedMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.15 });
 /** Lamp brightness (tail, head), by day or night. */
@@ -27,6 +28,9 @@ export class Distant {
   private readonly group = new THREE.Group();
   private readonly paint = paintMat();
   private far = false;
+  private lent = false;
+  /** All there are now (see `lend`). */
+  private static readonly all = new Set<Distant>();
 
   private constructor(private car: BuiltCar, parts: NonNullable<ReturnType<typeof realCar>>, color: number, z: number) {
     this.paint.color.set(color);
@@ -36,6 +40,7 @@ export class Distant {
     }
     this.group.position.set(0, car.groundY, z);
     this.group.visible = false;
+    Distant.all.add(this);
   }
 
   /** For a car built with its axles at `front` and `rear` (m); null for bodies that have no simple version. */
@@ -69,8 +74,19 @@ export class Distant {
     this.car.root.visible = !far;
   }
 
+  /** The simple bodies for a small picture (a mirror) seen from `eye`, for cars beyond `out` m; with null, back to how it was. */
+  static lend(eye: THREE.Vector3 | null, out = 14) {
+    for (const d of Distant.all) {
+      if (eye ? d.far || !d.car.root.visible : !d.lent) continue;
+      if (eye && d.group.getWorldPosition(_p).distanceToSquared(eye) < out * out) continue;
+      d.lent = d.group.visible = !!eye;
+      d.car.root.visible = !eye;
+    }
+  }
+
   /** (The shapes are shared between cars, so only its paint goes.) */
   dispose() {
+    Distant.all.delete(this);
     this.group.removeFromParent();
     this.paint.dispose();
   }

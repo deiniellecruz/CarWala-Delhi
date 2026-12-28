@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { carById } from '../cars/catalog';
 import { buildCar, defaultLook, type BuiltCar, type CarLook } from '../cars/CarModel';
 import { bakedCar, loadCar } from '../cars/baked';
+import { roll } from '../cars/roll';
 import { Distant } from '../cars/distant';
 
 const SUSP_REST = 0.3;
@@ -89,7 +90,7 @@ export class VisualCar {
   /** `eye`: the camera, to pick the simple body from far off. */
   update(dt: number, speed: number, night: boolean, eye?: THREE.Vector3) {
     if (eye) this.distant?.update(this.root.position.x, this.root.position.y, this.root.position.z, eye, night);
-    this.spin += (speed / carById(this.carId).wheelRadius) * dt;
+    this.spin = roll(this.spin, speed / carById(this.carId).wheelRadius, dt);
     for (const s of this.car.spinners) s.rotation.x = this.spin;
     this.car.headLamp.emissiveIntensity = night ? 6 : 0.4;
     this.car.tailLamp.emissiveIntensity = night ? 2.5 : 0.6;

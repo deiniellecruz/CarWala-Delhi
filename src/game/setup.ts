@@ -18,8 +18,8 @@ export async function setupGame(game: Game, loading: HTMLElement) {
   const garage = new Garage(game);
   // The horn fitted in the garage re-pitches the car's horn after every rebuild.
   const applyCar = game.applyCurrentCar.bind(game);
-  game.applyCurrentCar = () => {
-    applyCar();
+  game.applyCurrentCar = (body) => {
+    applyCar(body);
     applyHorn(game);
   };
   applyHorn(game);
@@ -42,6 +42,12 @@ export async function setupGame(game: Game, loading: HTMLElement) {
     if (game.minimap.bigOpen) airport.peek();
   });
   const speedRun = new SpeedRun(game, prog, airport);
+  game.pay = (n) => prog.addCoins(n);
+  // Off to the circuit: whatever was on in the city is over, and the planes are out of earshot.
+  game.hooks.leave.push(() => {
+    prog.abandon();
+    airport.update(0.016, 0, 11000);
+  });
   // Level crossings and tolls (which stand open and charge nothing in events and speed runs).
   game.bundle.gates.play(game, () => speedRun.running || (!!prog.active && prog.state !== 'done'), (fee) => prog.addCoins(-fee));
   const menu = new Menu(game, prog, garage);
@@ -72,6 +78,8 @@ export async function setupGame(game: Game, loading: HTMLElement) {
   game.travelLock = () => (prog.active && prog.state !== 'done' ? 'Finish or quit the event first' : null);
   menu.onlinePanel = () => onlinePanel(net, menu, prog);
   // Online shows on the title and pause menus once a game server answers (asked again on each visit).
+  menu.net = net;
+  net.openCircuit = (t) => menu.openRace(t);
   const online = { label: 'Online', run: () => menu.show('online') };
   menu.findServer = async () => {
     const up = await net.serverUp();

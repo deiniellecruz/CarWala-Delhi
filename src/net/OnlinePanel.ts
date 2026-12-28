@@ -1,4 +1,4 @@
-import { normalCode, zoneName, type Net, type LiveRoom, type SessionMode } from './Net';
+import { normalCode, zoneName, type LiveCircuit, type Net, type LiveRoom } from './Net';
 import { WORLD } from '../world/zones';
 import type { Menu } from '../ui/Menu';
 import type { Progression } from '../game/Progression';
@@ -9,11 +9,12 @@ import { h, rupees } from '../ui/dom';
 /** Which tab the Online screen shows (kept while it re-renders). */
 let tab: 'session' | 'boards' = 'session';
 /** The mode picked for a new session (kept while the screen re-renders). */
-let pickMode: SessionMode = 'free';
+type PickMode = 'free' | 'circuit';
+let pickMode: PickMode = 'free';
 
-const MODES: { id: SessionMode; name: string; text: string }[] = [
-  { id: 'free', name: 'Free roam', text: 'Drive the city together. Chat, explore, and start a race whenever you like.' },
-  { id: 'race', name: 'Race', text: 'A race lobby: the host picks the track, everyone readies up, races run back to back for points.' },
+const MODES: { id: PickMode; name: string; text: string }[] = [
+  { id: 'free', name: 'Free roam', text: 'Drive the city together. Chat, explore, race in the streets.' },
+  { id: 'circuit', name: 'Circuit race', text: 'Buddh International Circuit, up to 10 drivers, bots fill the grid.' },
 ];
 
 /** Copies text; says so on the button for a moment. */
@@ -108,6 +109,7 @@ const fmtDist = (m: number) => (m < 0 ? '–' : m < 1000 ? `${Math.round(m)} m` 
 export function onlinePanel(net: Net, menu: Menu, prog: Progression) {
   const panel = h('div.ui-panel.lg.online', { role: 'dialog', ariaLabel: 'Online' });
   const body = h('div.ol-body', {}, h('div.ol-wait', {}, 'Connecting to Carwala Online…'));
+  net.openCircuit ??= (t) => menu.openRace(t);
   const rerender = () => menu.screen === 'online' && menu.show('online');
 
   // Header: title, you, wallet, connection.
@@ -121,8 +123,8 @@ export function onlinePanel(net: Net, menu: Menu, prog: Progression) {
           h('span.ol-avatar', {}, me.name.charAt(0).toUpperCase()),
           h('div', {}, h('b', {}, me.name), h('small', {}, rupees(net.coins), ' online wallet')),
           ...(net.status === 'online' ? [pingBars(net.ping)] : []),
-          h('button.ol-btn.ghost.small', { title: 'Forget this profile on this device', onclick: () => { net.signOut(); rerender(); } }, 'Sign out'))
-      : h('div.ol-me', {}, h('small', {}, 'Not signed in')),
+          h('button.ol-btn.ghost.small', { title: 'Start again under a new driver name', onclick: () => { net.signOut(); rerender(); } }, 'New driver'))
+      : h('div.ol-me', {}, h('small', {}, 'No account needed')),
     h('button.ui-close', { onclick: () => menu.goHome(), title: 'Back (Esc)', ariaLabel: 'Back', html: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>' }),
   );
   const tabs = h('div.ol-tabs', {}, h('div.ui-seg', { role: 'tablist' },
@@ -157,7 +159,7 @@ export function onlinePanel(net: Net, menu: Menu, prog: Progression) {
  * - Play with friends: makes a private room and drops you in with its code to share.
  * - Join a friend: five boxes for their code; it joins as soon as the fifth character lands
  *   (typed or pasted, a whole invite link works too).
- * Your driver name and the mode (free roam or race) sit in one strip above, set once. Below,
+ * Your driver name and the mode (free roam or circuit race) sit in one strip above, set once. Below,
  * the public sessions going on right now, each one click to join.
  */
 function lobby(net: Net, menu: Menu) {
@@ -170,15 +172,10 @@ function lobby(net: Net, menu: Menu) {
   /** Makes sure you have a profile under the typed name, then runs `go`. */
   const withName = async (go: () => Promise<unknown> | unknown) => {
     const n = name.value.trim();
-    if (n.length < 2) {
-      err.textContent = 'Pick a driver name first: 2–20 letters or digits.';
-      name.focus();
-      return;
-    }
     root.classList.add('busy');
     try {
       await net.ensureName(n);
-      menu.gameSettings.playerName = n;
+      menu.gameSettings.playerName = net.account!.name;
       err.textContent = '';
       await go();
     } catch (e) {
@@ -193,16 +190,18 @@ function lobby(net: Net, menu: Menu) {
   const quickSub = h('small');
   const friendsSub = h('small');
   const quickCount = h('span.ol-live-n');
+  /** Drivers in the public rooms of each mode, from the live list. */
+  const here = { free: 0, circuit: 0 };
+  const countHere = () => (quickCount.textContent = here[pickMode] ? ` · ${here[pickMode]} here` : '');
   const paintModes = () => {
     modeBar.replaceChildren(...MODES.map((m) => h(`button${pickMode === m.id ? '.on' : ''}`, {
       role: 'radio', ariaChecked: String(pickMode === m.id), title: m.text,
       onclick: () => { pickMode = m.id; paintModes(); },
     }, m.name)));
-    const what = pickMode === 'race' ? 'race lobby' : 'free roam';
-    quickSub.textContent = `The public ${what} on ${zone}. Strangers welcome.`;
-    friendsSub.textContent = pickMode === 'race'
-      ? 'A private race lobby. You pick the tracks; send friends the code.'
-      : 'A private room just for your crew. Send them the code.';
+    const race = pickMode === 'circuit';
+    quickSub.textContent = race ? 'The next public race at the Buddh circuit. Bots fill the grid.' : `The public free roam on ${zone}. Strangers welcome.`;
+    friendsSub.textContent = race ? 'A private race lobby. You set the laps and the weather; send friends the code.' : 'A private room just for your crew. Send them the code.';
+    countHere();
   };
   paintModes();
 
@@ -216,8 +215,10 @@ function lobby(net: Net, menu: Menu) {
       return;
     }
     err.textContent = `Looking for room ${c}…`;
-    if (await net.joinCode(c)) menu.show(null);
-    else err.textContent = net.lastError;
+    const joined = await net.joinCode(c);
+    if (joined === true) menu.show(null);
+    // (A circuit race has opened its own lobby.)
+    else if (!joined) err.textContent = net.lastError;
   });
   let lastTried = '';
   const code = codeBoxes(invited ?? net.typedCode, () => void join(code.value()), (v) => {
@@ -235,10 +236,10 @@ function lobby(net: Net, menu: Menu) {
   } catch { /* ignore */ }
 
   const quick = h('button.ol-pick.quick', {
-    onclick: () => withName(() => { net.quickPlay(pickMode); menu.show(pickMode === 'race' ? 'online' : null); }),
+    onclick: () => withName(() => { if (pickMode === 'circuit') return menu.openRace({ quick: true }); net.quickPlay(); menu.show(null); }),
   }, h('span.ol-pick-k', {}, 'Fastest'), h('b', {}, 'Quick play'), quickSub, h('span.ol-pick-go', {}, 'Drive in', quickCount));
   const friends = h('button.ol-pick.friends', {
-    onclick: () => withName(async () => { await net.createRoom(pickMode); menu.show('online'); }),
+    onclick: () => withName(async () => { if (pickMode === 'circuit') return menu.openRace({ create: true }); await net.createRoom(); menu.show('online'); }),
   }, h('span.ol-pick-k', {}, 'Private'), h('b', {}, 'Play with friends'), friendsSub, h('span.ol-pick-go', {}, 'Create room'));
   const joinTile = h(`div.ol-pick.join${invited ? '.invited' : ''}`, {},
     h('span.ol-pick-k', {}, invited ? 'You’re invited' : 'Have a code?'),
@@ -256,17 +257,23 @@ function lobby(net: Net, menu: Menu) {
   // Live now: refreshed every few seconds while this screen is open.
   const liveList = h('div.ol-live-list', {}, h('div.ol-wait', {}, 'Looking for sessions…'));
   const liveCount = h('small');
-  const renderLive = (rooms: LiveRoom[], online: number, priv: number) => {
+  const renderLive = (rooms: LiveRoom[], circuits: LiveCircuit[], online: number, priv: number) => {
     liveCount.textContent = `${online} driver${online === 1 ? '' : 's'} online${priv ? ` · ${priv} in private rooms` : ''}`;
-    const here = rooms.find((r) => r.zone === WORLD.id && r.mode === pickMode);
-    quickCount.textContent = here ? ` · ${here.players} here` : '';
-    if (!rooms.length) {
+    here.free = rooms.find((r) => r.zone === WORLD.id && r.mode === 'free')?.players ?? 0;
+    here.circuit = circuits.reduce((n, c) => n + c.players.length, 0);
+    countHere();
+    if (!rooms.length && !circuits.length) {
       liveList.replaceChildren(h('div.ol-empty', {}, 'No public sessions right now. Quick play starts one, and the next driver lands in it.'));
       return;
     }
-    liveList.replaceChildren(...rooms.map((r) => h('div.ol-live', {},
+    liveList.replaceChildren(...circuits.map((c) => h('div.ol-live', {},
       h('div.ol-live-txt', {},
-        h('b', {}, zoneName(r.zone), h(`span.ol-tag.mode.${r.mode}`, {}, r.mode === 'race' ? 'Race' : 'Free roam'), r.racing ? h('span.ol-tag', {}, 'Racing') : null),
+        h('b', {}, 'Buddh circuit', h('span.ol-tag.mode.race', {}, 'Circuit race'), c.phase === 'lobby' ? null : h('span.ol-tag', {}, 'Racing')),
+        h('small', {}, `${c.settings.laps} lap${c.settings.laps === 1 ? '' : 's'} · ${c.players.slice(0, 4).join(', ')}${c.players.length > 4 ? ` +${c.players.length - 4}` : ''}`)),
+      h('span.ol-meter', { title: `${c.players.length} of 10 drivers` }, h('i', { style: { width: `${c.players.length * 10}%` } }), h('em', {}, `${c.players.length}/10`)),
+      h('button.ol-btn.small', { disabled: c.full, onclick: () => withName(() => menu.openRace({ code: c.code })) }, c.full ? 'Full' : c.phase === 'lobby' ? 'Join' : 'Watch'))), ...rooms.map((r) => h('div.ol-live', {},
+      h('div.ol-live-txt', {},
+        h('b', {}, zoneName(r.zone), h(`span.ol-tag.mode.${r.mode}`, {}, r.mode === 'race' ? 'Street race' : 'Free roam'), r.racing ? h('span.ol-tag', {}, 'Racing') : null),
         h('small', {}, r.names.slice(0, 5).join(', ') + (r.names.length > 5 ? ` +${r.names.length - 5}` : ''))),
       h('span.ol-meter', { title: `${r.players} of 16 drivers` }, h('i', { style: { width: `${(r.players / 16) * 100}%` } }), h('em', {}, `${r.players}/16`)),
       h('button.ol-btn.small', { disabled: r.full, onclick: () => withName(async () => { await net.joinPublic(r.zone, r.mode); menu.show(r.mode === 'race' ? 'online' : null); }) }, r.full ? 'Full' : r.zone === WORLD.id ? 'Join' : 'Travel & join'))));
@@ -277,7 +284,7 @@ function lobby(net: Net, menu: Menu) {
     started = true;
     try {
       const l = await net.live();
-      renderLive(l.rooms, l.online, l.privateRooms);
+      renderLive(l.rooms, l.circuits ?? [], l.online, l.privateRooms);
     } catch {
       liveList.replaceChildren(h('div.ol-empty', {}, 'Couldn’t load the live sessions. They’ll show up on the next refresh.'));
     }
@@ -429,5 +436,5 @@ function boards(net: Net, prog: Progression) {
   const sel = keep(h('select.ol-input', { onchange: (e: Event) => void show((e.target as HTMLSelectElement).value) }, ...prog.events.map((e) => h('option', { value: e.id }, e.name))) as HTMLSelectElement);
   queueMicrotask(() => void show(sel.value));
   return h('div.ol-card', {}, h('h3', {}, 'Leaderboards'), sel, list,
-    h('p.hint', {}, 'Finish an event while signed in to post your time. Times come with a replay that the server checks; the fastest replay becomes the ghost everyone races.'));
+    h('p.hint', {}, 'Finish an event under your driver name to post your time. Times come with a replay that the server checks; the fastest replay becomes the ghost everyone races.'));
 }

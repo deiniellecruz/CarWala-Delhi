@@ -6,10 +6,10 @@ import { gangCars, type EventDef } from './events';
 import { VisualCar } from '../net/VisualCar';
 import { CARS, carById, carClass, type CarDef } from '../cars/catalog';
 import type { Edge, RoadGraph } from '../world/delhi/RoadGraph';
-import type { OtherBody } from '../city/Traffic';
+import type { OtherBody } from '../city/trafficTypes';
 import { NpcBoxes, contactPoint, give, inertiaOf, satBoxes, shareHit, sweeps, type Body2, type HitTaker, type Share } from '../city/contacts';
 import { dentBody } from '../car/CarView';
-import { skull } from '../city/Gangs';
+import { skull } from '../city/gangTypes';
 import { buildSuvExtras } from '../city/gangMeshes';
 
 export type BotLevel = 'easy' | 'medium' | 'hard';
@@ -1722,7 +1722,7 @@ export class RaceBots implements HitTaker {
     const y = pose.y, ahead = this.path.at(Math.min(this.path.len, b.s + 3), this.pose2);
     const slope = ((ahead.y - y) / 3) * Math.cos(b.yaw - Math.atan2(pose.tx, pose.tz));
     const root = b.view.root;
-    root.position.set(b.x, b.y - b.view.car.groundY, b.z);
+    root.position.set(b.x, b.y - b.view.car.groundY - this.game.graph.shallows.vehicle(b.x, b.z, b.y, b.car.height / 2), b.z);
     if (dt > 0) {
       // Squats on the throttle, dives on the brakes (and rocks with the revs on the grid).
       const acc = clamp((b.v - b.vWas) / dt, -9, 6);
@@ -1861,7 +1861,7 @@ export function startHeading(graph: RoadGraph, e: EventDef) {
 }
 
 /** Open ground: the race goes straight from mark to mark, buildings apart. */
-const noRoads = (g: RoadGraph) => ({ nearest: () => null, route: () => null, sample: g.sample, inBuilding: g.inBuilding.bind(g) }) as unknown as RoadGraph;
+const noRoads = (g: RoadGraph) => ({ nearest: () => null, route: () => null, sample: g.sample, inBuilding: g.inBuilding.bind(g), shallows: g.shallows }) as unknown as RoadGraph;
 
 /**
  * Roads from one checkpoint to the next. A checkpoint on a junction can snap onto a one-way pointing

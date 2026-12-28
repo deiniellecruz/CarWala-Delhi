@@ -42,3 +42,15 @@ export function startNear(graph: RoadGraph, x: number, z: number): Omit<Start, '
   const left = n.edge.oneway || n.edge.halfW < 2.8 ? 0 : n.edge.halfW * 0.45;
   return { x: at.x + dz * left, y: at.y + DROP, z: at.z - dx * left, yaw: Math.atan2(dx, dz) };
 }
+
+/** The run-up to a stunt ramp: up to `back` m before it on its own street, facing it. Null: hardly any street there. */
+export function runUp(graph: RoadGraph, ramp: { x: number; z: number; yaw: number }, back = 90): Omit<Start, 'name' | 'area'> | null {
+  const n = graph.nearest(ramp.x, ramp.z, 20);
+  if (!n) return null;
+  graph.sample(n.edge, n.s, at);
+  const way = at.dx * Math.sin(ramp.yaw) + at.dz * Math.cos(ramp.yaw) >= 0 ? 1 : -1;
+  const s = Math.max(4, Math.min(n.edge.len - 4, n.s - way * back));
+  if (Math.abs(s - n.s) < 35) return null;
+  graph.sample(n.edge, s, at);
+  return { x: at.x, y: at.y + DROP, z: at.z, yaw: Math.atan2(at.dx * way, at.dz * way) };
+}
