@@ -41,7 +41,8 @@ async function attempt(url: string, patience: number, fresh: boolean): Promise<R
     const r = await fetch(url, { signal: stop.signal, ...(fresh ? { credentials: 'omit' as const } : {}) });
     heard = performance.now();
     if (r.status >= 500 || r.status === 429) throw new Error(`status ${r.status}`);
-    if (!r.body) return r;
+    // (A missing file is an answer too, and not every car has one; the page that comes with it is nothing to read.)
+    if (!r.ok || !r.body) return r;
     const parts: Uint8Array<ArrayBuffer>[] = [], reader = r.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
