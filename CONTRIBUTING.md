@@ -17,6 +17,20 @@ Open http://localhost:5180. That is all for work on the game itself: the built p
 
 If you change the physics (`crates/carwala-sim`), run `rustup target add wasm32-unknown-unknown` once, then `npm run dev` instead of `npx vite`. It compiles the physics first.
 
+## Pick something to work on
+
+1. Look through the [open issues](https://github.com/vaibhavgupta5/CarWala-Delhi/issues). [`good first issue`](https://github.com/vaibhavgupta5/CarWala-Delhi/labels/good%20first%20issue) needs no knowledge of the rest of the code.
+2. Comment on the one you want and wait to be assigned, so two people don't do the same work. Take one at a time.
+3. Stuck, or out of time? Say so on the issue. Someone will help or take over.
+
+| Label | What to expect |
+| --- | --- |
+| `easy` | One or two files, or only words |
+| `medium` | A small feature or fix, with some reading first |
+| `hard` | Touches several parts, or needs measuring |
+
+Found something that isn't listed? Open an issue with one of the [templates](https://github.com/vaibhavgupta5/CarWala-Delhi/issues/new/choose).
+
 ## Before you send it
 
 | Command | What it does | Needs Rust |
@@ -65,5 +79,7 @@ If you change something that is drawn or runs every frame, press <kbd>F3</kbd> a
 2. Keep to one subject. Moving code and changing what it does are two pull requests.
 3. Say what a player will notice, and add a picture if it can be seen.
 4. If you found something out the hard way, say so in a comment beside the code.
+
+Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 Your code is published under the [MIT licence](LICENSE), and models under [CC BY 4.0](models/LICENSE.txt).

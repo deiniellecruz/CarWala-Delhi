@@ -1,0 +1,19 @@
+name: Documentation
+description: A guide is wrong, unclear or missing
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Which page?
+      placeholder: README.md, "Quick start"
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong or missing?
+    validations: { required: true }
+  - type: textarea
+    id: fix
+    attributes:
+      label: What should it say?

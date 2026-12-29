@@ -1,24 +1,50 @@
-name: Something is wrong
-description: A bug, a glitch, or a place on the map that looks off
+name: Bug report
+description: Something is broken, looks wrong, or is off on the map
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: Thanks for telling us. Please search the [open issues](https://github.com/vaibhavgupta5/CarWala-Delhi/issues) first, in case it is already here.
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect?
+      label: What happened?
+      description: And what did you expect instead? A picture or short video helps a lot.
     validations: { required: true }
   - type: textarea
     id: how
     attributes:
       label: How can we see it too?
-      description: Which car, where on the map (the name at the top of the screen), and what you did. A picture helps.
+      placeholder: |
+        1. Pick the auto rickshaw
+        2. Fast travel to India Gate
+        3. Drive onto the grass on the left
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes:
+      label: Where on the map?
+      description: The name at the top of the screen, or the nearest fast-travel spot.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part of the game?
+      options: [Driving, Traffic, People, Map and landmarks, Street races and events, Circuit races, Garage, Menus and controls, Sound, Playing online, Something else]
+  - type: dropdown
+    id: copy
+    attributes:
+      label: Where did you play?
+      options: [carwala-delhi.vercel.app, My own copy]
     validations: { required: true }
   - type: input
     id: machine
     attributes:
       label: Browser, computer and graphics card
-      placeholder: Chrome 140, Windows 11, GTX 1650
-  - type: input
-    id: fps
+      placeholder: Chrome 143, Windows 11, GTX 1650
+    validations: { required: true }
+  - type: textarea
+    id: errors
     attributes:
-      label: If it is slow, the frame rate F3 shows and your picture quality
+      label: Errors from the browser console
+      description: Press F12 and open Console. Copy anything red.
+      render: text

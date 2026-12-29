@@ -1,0 +1,29 @@
+name: It runs slowly
+description: Low frame rate, stutters or long loading
+labels: [performance]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is slow, and where?
+      description: The place on the map, the car, the time of day and the weather. Say if it is always slow or only at times.
+    validations: { required: true }
+  - type: input
+    id: fps
+    attributes:
+      label: Frame rate
+      description: Press F3 while it is slow and copy the numbers.
+    validations: { required: true }
+  - type: dropdown
+    id: quality
+    attributes:
+      label: Quality (Pause, then Settings)
+      options: [Low, Medium, High, Ultra]
+    validations: { required: true }
+  - type: input
+    id: machine
+    attributes:
+      label: Browser, computer and graphics card
+      description: On a laptop, say whether it was plugged in.
+      placeholder: Chrome 143, Windows 11, GTX 1650, plugged in
+    validations: { required: true }

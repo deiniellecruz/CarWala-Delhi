@@ -1,14 +1,27 @@
-name: An idea
+name: Feature idea
 description: Something new for the city, the cars or the game
 labels: [enhancement]
 body:
   - type: textarea
     id: idea
     attributes:
-      label: What would you like, and what would the player do with it?
+      label: What would you like to add?
+      description: What would the player do with it, and why is it fun or useful?
     validations: { required: true }
+  - type: textarea
+    id: how
+    attributes:
+      label: How could it work?
+      description: Optional. Sketches, links to the real place, or files you would start in.
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: House rules
+      options:
+        - label: It has no police and no story missions, and uses no real brand names or logos
+          required: true
   - type: checkboxes
     id: help
     attributes:
       label: Would you like to build it?
-      options: [{ label: Yes, and I may ask for pointers }]
+      options: [{ label: "Yes, and I may ask for pointers" }]
