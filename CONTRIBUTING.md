@@ -64,6 +64,6 @@ If you change something that is drawn or runs every frame, press <kbd>F3</kbd> a
 1. For anything large, open an issue first, so nobody builds the same thing twice.
 2. Keep to one subject. Moving code and changing what it does are two pull requests.
 3. Say what a player will notice, and add a picture if it can be seen.
-4. If you found something out the hard way, add it to [docs/ENGINEERING.md](docs/ENGINEERING.md).
+4. If you found something out the hard way, say so in a comment beside the code.
 
 Your code is published under the [MIT licence](LICENSE), and models under [CC BY 4.0](models/LICENSE.txt).

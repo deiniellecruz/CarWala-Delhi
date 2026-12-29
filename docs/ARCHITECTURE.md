@@ -1,6 +1,6 @@
 # How the code fits together
 
-A map for finding your way. The reasons behind it, and the measurements, are in [ENGINEERING.md](ENGINEERING.md).
+A map for finding your way. The reasons behind the details are in comments beside the code.
 
 ## The big picture
 
