@@ -5,6 +5,7 @@ import { areaById } from '../world/zones';
 import type { WeatherKind } from '../env/Environment';
 
 export type Quality = 'low' | 'medium' | 'high' | 'ultra';
+export type SubtitleSize = 'normal' | 'large' | 'xl';
 
 export interface Settings {
   quality: Quality;
@@ -16,6 +17,7 @@ export interface Settings {
   /** NPC street language: clean, Dilli (rude) or full gaali (strong abuse, 18+). */
   streetTalk: 'clean' | 'dilli' | 'gaali';
   subtitles: boolean;
+  subtitleSize: SubtitleSize;
   /** NPC lines spoken by Google's web text-to-speech (sends each line's text to Google). */
   onlineVoices: boolean;
   colorblind: boolean;
@@ -65,7 +67,7 @@ export interface SaveData {
 }
 
 export const defaultSettings = (): Settings => ({
-  quality: 'ultra', dynamicRes: true, antialias: 'sharp', volume: 0.8, music: 0.5, streetTalk: 'gaali', subtitles: true, onlineVoices: true, colorblind: false, vibration: 0.7,
+  quality: 'ultra', dynamicRes: true, antialias: 'sharp', volume: 0.8, music: 0.5, streetTalk: 'gaali', subtitles: true, subtitleSize: 'normal', onlineVoices: true, colorblind: false, vibration: 0.7,
   preset: 0, timeScale: 1, weather: 'cycle', trafficDensity: 1, crowdDensity: 1, showPerf: false, raceMirror: true, raceHelp: 'full', keys: {},
   playerName: '',
 });
@@ -225,6 +227,7 @@ function migrate(v: Partial<SaveData>): SaveData {
   if (tank?.color === 0x6a6440 && tank.stripes === 2) tank.color = carById('arjun').color;
   if (!out.owned[out.current]) out.current = Object.keys(out.owned)[0] ?? CARS[0].id;
   if (!out.owned[out.current]) out.owned[out.current] = newOwned(out.current);
+  if (out.settings.subtitleSize !== 'normal' && out.settings.subtitleSize !== 'large' && out.settings.subtitleSize !== 'xl') out.settings.subtitleSize = 'normal';
   if (!areaById(out.zone)) out.zone = 'starter';
   return out;
 }
